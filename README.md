@@ -12,7 +12,7 @@ Bản đã cài sẽ kiểm tra bản mới khi mở app. Chọn **Xem → Cập
 
 Nếu đang dùng bản chạy từ mã nguồn hoặc bản `.exe` độc lập cũ, hãy đóng ứng dụng rồi sao chép `brain_archive.db` và `settings.json` vào thư mục dữ liệu mới, nếu muốn chuyển dữ liệu. Nếu thư mục mới đã có dữ liệu học, hãy sao lưu trước khi chép đè.
 
-Để phát hành bản kế tiếp, cập nhật `APP_VERSION` trong `app_version.py`, commit và push, rồi tạo và push tag khớp phiên bản, ví dụ `v0.2.1`. Workflow **Windows installer** sẽ build, kiểm tra cài đặt và đưa `Vocab1337-Setup.exe` lên GitHub Releases. Chạy workflow thủ công để lấy installer thử từ Artifacts.
+Để phát hành bản kế tiếp, cập nhật `APP_VERSION` trong `app_version.py`, commit và push, rồi tạo và push tag khớp phiên bản. Workflow **Windows installer** sẽ build, kiểm tra cài đặt và đưa `Vocab1337-Setup.exe` lên GitHub Releases. Chạy workflow thủ công để lấy installer thử từ Artifacts.
 
 ## Chạy từ mã nguồn
 

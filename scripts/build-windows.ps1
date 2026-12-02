@@ -28,7 +28,7 @@ try {
     }
 
     & $Python -m PyInstaller --noconfirm --clean --onedir --console --hide-console hide-early --name Vocab1337 `
-        --collect-all flet_desktop --copy-metadata flet `
+        --collect-data flet --collect-all flet_desktop --copy-metadata flet `
         --collect-data faster_whisper `
         --add-data "build/flet-desktop/flet:flet-client" `
         --add-data "prompts:prompts" --add-data "lessons:lessons" `

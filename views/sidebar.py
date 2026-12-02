@@ -1,5 +1,6 @@
 """Application navigation shell."""
 import flet as ft
+from app_version import APP_VERSION
 from components.theme import (
     BG_PAGE, BG_WHITE, BG_SIDEBAR, TEXT_DARK, TEXT_GRAY, TEXT_WHITE,
     CLR_GREEN, CLR_BLUE, CLR_YELLOW, CLR_RED, SHADOW_SM, SHADOW_MD, SHADOW_LG,
@@ -85,7 +86,7 @@ def build_sidebar(current: str, on_navigate, on_open_logs=None, compact=False) -
                     tooltip="Mở trình xem nhật ký ứng dụng thời gian thực (Live Log Viewer)",
                 ),
                 ft.Container(
-                    content=ft.Text("v0.1.0-alpha", visible=not compact, size=10, color="#6b7280"),
+                    content=ft.Text(f"v{APP_VERSION}", visible=not compact, size=10, color="#6b7280"),
                     padding=pad(all_=10),
                     alignment=ft.Alignment(0, 0),
                 ),

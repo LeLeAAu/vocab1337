@@ -4,6 +4,18 @@
 
 ---
 
+## Cài đặt Vocab1337 trên Windows
+
+Tải **Vocab1337-Setup.exe** từ bản phát hành mới nhất và chạy bộ cài. Ứng dụng cài cho tài khoản Windows hiện tại và có sẵn Python cùng giao diện Flet. [GitHub Releases](https://github.com/LeLeAAu/vocab1337/releases/latest)
+
+Bản đã cài sẽ kiểm tra bản mới khi mở app. Chọn **Xem → Cập nhật** để tải, xác minh, cài và mở lại Vocab1337. Bạn cũng có thể kiểm tra trong **Cài đặt → Cập nhật ứng dụng**. Bài học, tiến độ và cài đặt được lưu trong `%LOCALAPPDATA%\Vocab1337`.
+
+Nếu đang dùng bản chạy từ mã nguồn hoặc bản `.exe` độc lập cũ, hãy đóng ứng dụng rồi sao chép `brain_archive.db` và `settings.json` vào thư mục dữ liệu mới, nếu muốn chuyển dữ liệu. Nếu thư mục mới đã có dữ liệu học, hãy sao lưu trước khi chép đè.
+
+Để phát hành bản kế tiếp, cập nhật `APP_VERSION` trong `app_version.py`, commit và push, rồi tạo và push tag khớp phiên bản, ví dụ `v0.2.1`. Workflow **Windows installer** sẽ build, kiểm tra cài đặt và đưa `Vocab1337-Setup.exe` lên GitHub Releases. Chạy workflow thủ công để lấy installer thử từ Artifacts.
+
+## Chạy từ mã nguồn
+
 ## 🛠️ Yêu cầu hệ thống
 
 - **Python**: 3.10 hoặc 3.11 (khuyến nghị Python 3.11)

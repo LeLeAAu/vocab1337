@@ -107,3 +107,9 @@
   - Thêm chế độ nhìn từ hoặc nghe phát âm rồi nhập nghĩa tiếng Việt cho bài học và học ngẫu nhiên.
   - Thêm cài đặt phím tắt. Numpad 5 đưa con trỏ vào ô trả lời hoặc bắt đầu thu âm tùy loại câu hỏi.
 </FLASHCARD_AUDIO_AND_VOCABULARY>
+
+<WINDOWS_RELEASE_AND_UPDATES>
+  - Đóng gói ứng dụng và giao diện Flet bằng bộ cài Windows cho từng tài khoản. Giữ dữ liệu học trong %LOCALAPPDATA%\Vocab1337.
+  - Báo bản mới từ GitHub Releases khi mở app. Sau khi người dùng đồng ý, tải, xác minh SHA-256, cài và mở lại app.
+  - GitHub Actions build, kiểm tra bộ cài trước khi tạo Release từ tag trùng với phiên bản ứng dụng.
+</WINDOWS_RELEASE_AND_UPDATES>

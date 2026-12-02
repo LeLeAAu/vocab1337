@@ -8,6 +8,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 import json
 from copy import deepcopy
+import os
 import random
 import threading
 from uuid import uuid4
@@ -52,10 +53,11 @@ from components.theme import (
 from views.dashboard import build_dashboard
 from views.sidebar import build_sidebar
 from views.random_practice import build_random_screen
+from views.updates import UpdateController, build_update_card
 
 
-import os
-from app_paths import get_app_dir
+from app_paths import get_app_dir, get_resource_dir, is_managed_install
+from app_updater import protect_installed_files
 SETTINGS_FILE = get_app_dir() / "settings.json"
 
 DEFAULT_SETTINGS = {
@@ -2533,7 +2535,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     ], spacing=0, expand=True, scroll=ft.ScrollMode.AUTO)
 
 
-def build_settings_screen(page: ft.Page) -> ft.Control:
+def build_settings_screen(page: ft.Page, updates: UpdateController | None = None) -> ft.Control:
     settings = load_settings()
     current_model = settings.get("whisper_model", "base")
     current_device = settings.get("device", "cpu")
@@ -3117,6 +3119,8 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
             shortcuts_card,
             ft.Container(height=24),
             storage_card,
+            ft.Container(height=24),
+            build_update_card(updates),
             ft.Container(height=24),
             logging_card,
         ],
@@ -4232,6 +4236,7 @@ def main(page: ft.Page) -> None:
     # Trạng thái điều hướng chính
     state = {"route": "dashboard"}
     nav_state = {"locked": False}
+    updates = UpdateController(page, lambda: nav_state["locked"]) if not page.web and is_managed_install() else None
 
     def set_nav_locked(locked: bool):
         nav_state["locked"] = locked
@@ -4289,7 +4294,7 @@ def main(page: ft.Page) -> None:
                 on_lock_nav=set_nav_locked
             )
         elif route == "settings":
-            content_area.content = build_settings_screen(page)
+            content_area.content = build_settings_screen(page, updates)
         
         page.update()
 
@@ -4330,9 +4335,13 @@ def main(page: ft.Page) -> None:
     )
     
     page.add(layout)
+    if updates is not None:
+        page.run_task(updates.check, automatic=True)
 
 
 if __name__ == "__main__":
-    import warnings
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-    ft.app(target=main)
+    client_dir = get_resource_dir() / "flet-client"
+    if (client_dir / "flet.exe").is_file():
+        os.environ["FLET_VIEW_PATH"] = str(client_dir)
+    with protect_installed_files():
+        ft.run(main)

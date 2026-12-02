@@ -27,6 +27,7 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from logger import append_diagnostic_log, get_logger
+from quiz_answers import choice_index, choice_indices, get_choice_answer
 
 logger = get_logger("pipeline")
 
@@ -85,9 +86,7 @@ def _fill(template: str, **kwargs) -> str:
     Thay thế các placeholder {key} trong template bằng giá trị tương ứng.
     Chỉ thay thế đúng key được truyền vào, giữ nguyên các cặp {} khác.
     """
-    for key, value in kwargs.items():
-        template = template.replace("{" + key + "}", str(value))
-    return template
+    return re.sub(r"\{([A-Za-z_][A-Za-z_0-9]*)\}", lambda match: str(kwargs.get(match[1], match[0])), template)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -629,7 +628,7 @@ def _normalize_question(q_data: dict, expected_type: str = "single", question_nu
     if isinstance(raw_opts, dict):
         options = [str(v) for v in raw_opts.values()]
     elif isinstance(raw_opts, list):
-        options = [str(o) for o in raw_opts if o is not None]
+        options = [str(o.get("text") or o.get("label") or o) if isinstance(o, dict) else str(o) for o in raw_opts if o is not None]
     else:
         options = []
 
@@ -665,61 +664,23 @@ def _normalize_question(q_data: dict, expected_type: str = "single", question_nu
             if not isinstance(q.get("distractors"), list):
                 q["distractors"] = []
 
-    if q_type != "matching":
+    # Chỉ chuyển đáp án thành chỉ mục với các dạng dùng phương án có sẵn.
+    non_choice_types = {
+        "matching", "true_false", "typing_exact", "typing", "fill_text",
+        "unscramble", "sentence_unscramble", "word_order", "categorization",
+        "classify", "classification", "speech_verification", "speech", "pronunciation",
+        "pronunciation_test", "pronounce",
+    }
+    if q_type not in non_choice_types:
         if len(options) < 2:
             options = ["Option A", "Option B", "Option C", "Option D"]
         q["options"] = options
-
-    # 6. Correct normalization (A, B, C, D -> 0, 1, 2, 3)
-    raw_corr = q.get("correct")
-    if raw_corr is None:
-        raw_corr = q.get("correct_index")
-    if raw_corr is None:
-        raw_corr = q.get("correct_answer")
-    if raw_corr is None:
-        raw_corr = q.get("answer")
-    letter_map = {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5}
-
-    def _parse_idx(val):
-        if isinstance(val, int):
-            return val
-        if isinstance(val, str):
-            s_val = val.strip().lower()
-            if s_val in letter_map:
-                return letter_map[s_val]
-            for k, idx in letter_map.items():
-                if f"option {k}" in s_val or f"choice {k}" in s_val or f"({k})" in s_val:
-                    return idx
-            digits = re.sub(r"[^\d]", "", s_val)
-            if digits:
-                try:
-                    return int(digits)
-                except Exception:
-                    pass
-        return 0
-
-    if q_type == "multiple":
-        corr_list = []
-        if isinstance(raw_corr, list):
-            for c in raw_corr:
-                corr_list.append(_parse_idx(c))
-        elif isinstance(raw_corr, str):
-            parts = [p.strip() for p in raw_corr.replace(";", ",").split(",") if p.strip()]
-            for p in parts:
-                corr_list.append(_parse_idx(p))
-        elif isinstance(raw_corr, int):
-            corr_list = [raw_corr]
+        is_multiple = q_type == "multiple"
+        raw_corr = get_choice_answer(q, multiple=is_multiple)
+        if is_multiple:
+            q["correct"] = sorted(choice_indices(raw_corr, options) or {0})
         else:
-            corr_list = [0]
-        num_o = len(q.get("options", [])) or 4
-        corr_list = [c if 0 <= c < num_o else 0 for c in corr_list]
-        q["correct"] = list(set(corr_list)) if corr_list else [0]
-    else:
-        c_idx = _parse_idx(raw_corr)
-        num_o = len(q.get("options", [])) or 4
-        if c_idx >= num_o or c_idx < 0:
-            c_idx = 0
-        q["correct"] = c_idx
+            q["correct"] = choice_index(raw_corr, options) or 0
 
     # 7. Explanation
     q["explain"] = q.get("explain") or q.get("explanation") or "No detailed explanation provided."

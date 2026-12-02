@@ -7,11 +7,13 @@ from components.theme import (
 )
 
 from database import get_total_vocab_count, get_total_lesson_count, get_mastered_count
+from flashcard_reviews import get_fsrs_vocab_stats
 
-def build_dashboard(page: ft.Page, on_navigate, on_vocab_list) -> ft.Control:
+def build_dashboard(page: ft.Page, on_navigate, on_vocab_list, *, review_mode: str = "quick") -> ft.Control:
     vocab_count  = get_total_vocab_count()
     lesson_count = get_total_lesson_count()
-    mastered     = get_mastered_count()
+    mastered = (sum(completed for _, completed in get_fsrs_vocab_stats().values())
+                if review_mode == "fsrs" else get_mastered_count())
 
     def stat_card(icon: ft.IconData, value: str, lbl: str, border_c: str, on_click=None, tooltip: str = None) -> ft.Container:
         return ft.Container(
@@ -81,7 +83,7 @@ def build_dashboard(page: ft.Page, on_navigate, on_vocab_list) -> ft.Control:
                         "Đã thuộc",
                         "#166534",
                         on_click=lambda e: on_vocab_list(page, initial_mode="mastered", on_navigate=on_navigate),
-                        tooltip="Xem danh sách từ vựng đã thuộc (Điểm >= 6)",
+                        tooltip="Xem danh sách từ vựng đã thuộc theo chế độ ôn đã chọn",
                     ),
                 ],
                 spacing=20,

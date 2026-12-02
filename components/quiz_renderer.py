@@ -13,6 +13,7 @@ from .theme import (TEXT_DARK, TEXT_GRAY, TEXT_WHITE, BG_WHITE, CLR_GREEN, CLR_R
                     CLR_BLUE, CLR_YELLOW, SHADOW_SM, SHADOW_MD, SHADOW_LG,
                     mk_border, pad, nb_card, nb_button as themed_button)
 from logger import get_logger
+from quiz_answers import choice_index, choice_indices, get_choice_answer
 from hotkeys import DEFAULT_HOTKEYS, dispatch_hotkey, hotkey_hint
 
 logger = get_logger("quiz")
@@ -28,48 +29,6 @@ MASTER_TEXT = "#713f12"
 
 def nb_button(label, icon="", on_click=None, bgcolor=BG_WHITE, color=TEXT_DARK, shadow=SHADOW_SM, width=None):
     return themed_button(label, icon, on_click, bgcolor, color, width, text_size=13, h_padding=20, shadow=shadow)
-
-
-def _normalize_correct_idx(val, options_count: int = 4) -> int:
-    """Chuẩn hóa đáp án thành chỉ mục số nguyên (0, 1, 2, 3...) an toàn tuyệt đối."""
-    if isinstance(val, int):
-        return val if 0 <= val < max(1, options_count) else 0
-    if isinstance(val, (list, tuple)):
-        val = val[0] if val else 0
-        return _normalize_correct_idx(val, options_count)
-    if isinstance(val, str):
-        s = val.strip().lower()
-        letter_map = {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5}
-        if s in letter_map:
-            return letter_map[s]
-        for k, idx in letter_map.items():
-            if f"option {k}" in s or f"choice {k}" in s or f"({k})" in s:
-                return idx
-        import re
-        digits = re.sub(r"[^\d]", "", s)
-        if digits:
-            try:
-                idx = int(digits)
-                if 1 <= idx <= options_count and idx == options_count and options_count > 1:
-                    idx = idx - 1
-                return idx if 0 <= idx < max(1, options_count) else 0
-            except Exception:
-                pass
-    return 0
-
-
-def _normalize_correct_indices(val, options_count: int = 4) -> set[int]:
-    """Chuẩn hóa danh sách đáp án nhiều lựa chọn thành set các chỉ mục số nguyên."""
-    if isinstance(val, int):
-        return {val} if 0 <= val < max(1, options_count) else {0}
-    if isinstance(val, str):
-        parts = [p.strip() for p in val.replace(";", ",").split(",") if p.strip()]
-        res = {_normalize_correct_idx(p, options_count) for p in parts}
-        return res if res else {0}
-    if isinstance(val, (list, tuple, set)):
-        res = {_normalize_correct_idx(item, options_count) for item in val}
-        return res if res else {0}
-    return {0}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -174,7 +133,7 @@ def build_quiz_view(
         options = []
         for opt in raw_options:
             if isinstance(opt, dict):
-                options.append(opt.get("text") or opt.get("label") or str(opt))
+                options.append(str(opt.get("text") or opt.get("label") or opt))
             else:
                 options.append(str(opt))
     else:
@@ -363,7 +322,7 @@ def build_quiz_view(
             sel_set = user_state["checked"]
             if not sel_set:
                 return None, "Hãy chọn ít nhất một phương án."
-            correct_set = _normalize_correct_indices(question.get("correct_indices", question.get("correct_answers", question.get("answers", question.get("correct", [])))), len(options))
+            correct_set = choice_indices(get_choice_answer(question, multiple=True), options) or {0}
             is_correct = (sel_set == correct_set)
 
             for i, btn in enumerate(checkbox_items):
@@ -417,7 +376,7 @@ def build_quiz_view(
             sel = user_state["selected"]
             if sel is None:
                 return None, "Vui lòng chọn từ điền vào chỗ trống."
-            correct = _normalize_correct_idx(question.get("correct_index", question.get("correct_answer", question.get("answer", question.get("correct", 0)))), len(options))
+            correct = choice_index(get_choice_answer(question), options) or 0
             is_correct = (sel == correct)
             for i, btn in enumerate(option_buttons):
                 if i == correct:
@@ -474,7 +433,7 @@ def build_quiz_view(
             sel = user_state["selected"]
             if sel is None:
                 return None, "Vui lòng chọn phương án."
-            correct = _normalize_correct_idx(question.get("correct_index", question.get("correct_answer", question.get("answer", question.get("correct", 0)))), len(disp_options))
+            correct = choice_index(get_choice_answer(question), disp_options) or 0
             is_correct = (sel == correct)
             for i, btn in enumerate(option_buttons):
                 if i == correct:
@@ -658,7 +617,7 @@ def build_quiz_view(
                     shadow=None if is_used else SHADOW_SM,
                     padding=pad(h=12, v=8),
                     ink=not is_used,
-                    on_click=lambda e, _idx=f_idx: add_to_sentence(_idx) if (not is_used and not user_state.get("submitted")) else None,
+                    on_click=None if is_used else lambda e, _idx=f_idx: add_to_sentence(_idx),
                 )
                 pool_row.controls.append(pool_btn)
 
@@ -710,7 +669,11 @@ def build_quiz_view(
             raw_target_order = question.get("correct_order")
             is_correct = False
             if isinstance(raw_target_order, list) and len(raw_target_order) == len(fragments):
-                is_correct = (chosen_order == [int(x) for x in raw_target_order])
+                try:
+                    target_order = [int(x) for x in raw_target_order]
+                except (TypeError, ValueError):
+                    target_order = []
+                is_correct = chosen_order == target_order
 
             constructed_sentence = " ".join([fragments[i] for i in chosen_order]).strip().lower()
             expected_sentence = str(question.get("correct_sentence") or question.get("sentence") or question.get("answer") or "").strip().lower()
@@ -1032,7 +995,7 @@ def build_quiz_view(
             sel = user_state["selected"]
             if sel is None:
                 return None, "Hãy chọn một phương án."
-            correct = _normalize_correct_idx(question.get("correct_index", question.get("correct_answer", question.get("answer", question.get("correct", 0)))), len(disp_options))
+            correct = choice_index(get_choice_answer(question), disp_options) or 0
             is_correct = (sel == correct)
             for i, btn in enumerate(option_buttons):
                 if i == correct:

@@ -4,10 +4,11 @@ from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 
 from fsrs import Card, Rating, Scheduler, State
 
-from database import get_connection
+from database import get_connection, parse_vocab_ids
 
 
 REVIEW_MODES = {"quick": "Học nhanh · Điểm 0–6", "fsrs": "Nhớ lâu · FSRS"}
@@ -135,6 +136,14 @@ def _update_quick(conn, progress_id, score):
     """, (score, score, status, progress_id))
 
 
+def _lesson_members(conn, lesson_id):
+    row = conn.execute("SELECT vocab_ids FROM Lessons WHERE id = ?", (lesson_id,)).fetchone()
+    try:
+        return set(parse_vocab_ids(row["vocab_ids"])) if row else set()
+    except ValueError:
+        return set()
+
+
 def prepare_lesson_reviews(lesson_id, vocab_ids, mode, now=None):
     """Initialize the selected mode once for each card in the session."""
     if mode not in REVIEW_MODES:
@@ -142,10 +151,10 @@ def prepare_lesson_reviews(lesson_id, vocab_ids, mode, now=None):
     now = review_time(now)
     with closing(get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        selected = _lesson_members(conn, lesson_id).intersection(vocab_ids)
         conn.executemany("INSERT OR IGNORE INTO Progress (lesson_id, vocab_id) VALUES (?, ?)",
-                         ((lesson_id, vid) for vid in vocab_ids))
+                         ((lesson_id, vid) for vid in selected))
         rows = conn.execute("SELECT * FROM Progress WHERE lesson_id = ?", (lesson_id,)).fetchall()
-        selected = set(vocab_ids)
         rows = [row for row in rows if row["vocab_id"] in selected]
         if mode == "quick":
             missing = [row for row in rows if row["fsrs_card"] and not _has_quick_progress(row)]
@@ -199,16 +208,52 @@ def load_lesson_reviews(lesson_id, now=None):
     return progress
 
 
+def get_fsrs_vocab_stats(now=None):
+    """Find the best mastery score and completion status across active lessons."""
+    now = review_time(now)
+    stats = {}
+    with closing(get_connection()) as conn:
+        conn.execute("BEGIN")
+        memberships = {}
+        for row in conn.execute("SELECT id, vocab_ids FROM Lessons"):
+            try:
+                memberships[row["id"]] = set(parse_vocab_ids(row["vocab_ids"]))
+            except ValueError:
+                continue
+        events = conn.execute("""
+            SELECT p.lesson_id, p.vocab_id, p.fsrs_card, r.rating, r.reviewed_at
+            FROM Progress p JOIN FlashcardReviews r
+              ON r.lesson_id = p.lesson_id AND r.vocab_id = p.vocab_id
+            WHERE p.fsrs_card IS NOT NULL AND r.mode IN ('quick', 'fsrs')
+            ORDER BY p.lesson_id, p.vocab_id, r.reviewed_at, r.id
+        """)
+        for (lesson_id, vid, card_json), history in groupby(
+            events, key=lambda row: (row["lesson_id"], row["vocab_id"], row["fsrs_card"])
+        ):
+            if vid not in memberships.get(lesson_id, ()):
+                continue
+            card = Card.from_json(card_json)
+            score = fsrs_mastery_score(card, history, now)
+            best, completed = stats.get(vid, (0, False))
+            progress = ReviewProgress(mastery_score=score, fsrs_review_state=card.state == State.Review)
+            stats[vid] = (max(best, score), completed or progress.completed("fsrs"))
+    return stats
+
+
 def _insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, mode, now):
     return conn.execute("""
         INSERT INTO FlashcardReviews (attempt_id, lesson_id, vocab_id, reviewed_at, rating, exercise, mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING
-    """, (attempt_id, lesson_id, vocab_id, now.isoformat(), rating, exercise, mode)).rowcount
+        SELECT ?, lesson_id, vocab_id, ?, ?, ?, ? FROM Progress
+        WHERE lesson_id = ? AND vocab_id = ? ON CONFLICT(attempt_id) DO NOTHING
+    """, (attempt_id, now.isoformat(), rating, exercise, mode, lesson_id, vocab_id)).rowcount
 
 
 def record_practice(lesson_id, vocab_id, attempt_id, rating, exercise):
     """Count an unscored attempt without updating either review policy."""
     with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if vocab_id not in _lesson_members(conn, lesson_id):
+            return False
         conn.execute("INSERT OR IGNORE INTO Progress (lesson_id, vocab_id) VALUES (?, ?)", (lesson_id, vocab_id))
         return bool(_insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, "practice", review_time()))
 

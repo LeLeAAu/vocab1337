@@ -140,7 +140,7 @@ def play_audio_file(file_path: str):
 
 def get_cache_path(text: str, voice: str, rate: str) -> str:
     """Tạo đường dẫn file cache theo md5 hash của (voice, rate, text)."""
-    norm_text = text.strip().lower()
+    norm_text = text.strip()
     raw_key = f"{voice}|{rate}|{norm_text}".encode("utf-8")
     hash_name = hashlib.md5(raw_key).hexdigest()
     return os.path.join(CACHE_DIR, f"{hash_name}.mp3")
@@ -159,14 +159,15 @@ def _sapi_fallback(text: str, request: int) -> bool:
     global _sapi_process
     process = None
     try:
-        safe_text = text.replace("'", "''")
-        ps_cmd = f"(New-Object -ComObject SAPI.SpVoice).Speak('{safe_text}')"
+        env = os.environ.copy()
+        env["VOCAB1337_SAPI_TEXT"] = text
+        ps_cmd = "(New-Object -ComObject SAPI.SpVoice).Speak($env:VOCAB1337_SAPI_TEXT)"
         with _audio_lock:
             if request != _native_request:
                 return False
             process = _sapi_process = subprocess.Popen(
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000, env=env,
             )
         return process.wait(timeout=10) == 0
     except subprocess.TimeoutExpired:

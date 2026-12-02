@@ -54,7 +54,7 @@ def _unavailable(feedback: str) -> dict:
 def check_pronunciation(
     audio_path: str,
     expected_text: str,
-    threshold: int = 2,  # Đổi sang 2 cho thoải mái sai lệch khoảng trắng/ký tự nhỏ
+    threshold: int = 2,
     model_size: str = "base",
     device: str = "cpu",
 ) -> dict:
@@ -104,11 +104,13 @@ def check_pronunciation(
 
         # Tính khoảng cách Levenshtein
         dist = Levenshtein.distance(cleaned_transcribed, cleaned_expected)
-        passed = bool(cleaned_transcribed) and dist <= threshold
+        # Một ký tự có thể đổi hẳn từ ngắn như "go" hoặc "no".
+        allowed_distance = min(threshold, len(cleaned_expected.replace(" ", "")) // 4)
+        passed = bool(cleaned_transcribed) and dist <= allowed_distance
 
         logger.info(
             "Whisper nhận dạng xong (%.2fs): '%s' | Kỳ vọng: '%s' | Levenshtein: %d (ngưỡng: %d) -> %s",
-            t_elapsed, transcribed_text, cleaned_expected, dist, threshold, "ĐẠT" if passed else "CHƯA KHỚP"
+            t_elapsed, transcribed_text, cleaned_expected, dist, allowed_distance, "ĐẠT" if passed else "CHƯA KHỚP"
         )
 
         feedback = f"Phát âm chuẩn ✓{cuda_warning}" if passed else f"Phát âm chưa khớp{cuda_warning} (Sai lệch: {dist})"

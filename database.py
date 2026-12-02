@@ -184,39 +184,30 @@ def init_db() -> None:
     logger.info("[DB] brain_archive.db initialized at: %s", DB_PATH)
 
 
-def cleanup_orphaned_vocab(conn: sqlite3.Connection = None) -> int:
-    """Xóa các bản ghi Vocab không còn thuộc về bất kỳ bài học nào trong bảng Lessons."""
-    should_close = False
-    if conn is None:
-        conn = get_connection()
-        should_close = True
+def parse_vocab_ids(value: str | list | None) -> list[int]:
+    if value is None or value == "":
+        return []
+    raw = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(raw, list):
+        raise ValueError("Danh sách ID từ vựng phải là JSON Array.")
+    if any(not isinstance(vid, (int, str)) or not str(vid).isdecimal() for vid in raw):
+        raise ValueError("ID từ vựng phải là số nguyên.")
+    return list(dict.fromkeys(int(vid) for vid in raw))
 
-    try:
-        rows = conn.execute("SELECT vocab_ids FROM Lessons").fetchall()
-        active_ids = set()
-        for r in rows:
-            v_ids_str = r["vocab_ids"]
-            if v_ids_str:
-                try:
-                    v_ids = json.loads(v_ids_str)
-                    if isinstance(v_ids, list):
-                        for vid in v_ids:
-                            if isinstance(vid, (int, str)) and str(vid).isdigit():
-                                active_ids.add(int(vid))
-                except Exception:
-                    pass
 
-        if not active_ids:
+def _delete_detached_vocab(conn: sqlite3.Connection, removed_ids: set[int]) -> int:
+    if not removed_ids:
+        return 0
+    active_ids = set()
+    for row in conn.execute("SELECT vocab_ids FROM Lessons"):
+        try:
+            active_ids.update(parse_vocab_ids(row["vocab_ids"]))
+        except ValueError:
+            # An unreadable membership list cannot establish that a word is unused.
             return 0
-
-        placeholders = ",".join("?" for _ in active_ids)
-        cursor = conn.execute(f"DELETE FROM Vocab WHERE id NOT IN ({placeholders})", list(active_ids))
-        deleted_count = cursor.rowcount
-        conn.commit()
-        return deleted_count
-    finally:
-        if should_close:
-            conn.close()
+    orphans = removed_ids - active_ids
+    conn.executemany("DELETE FROM Vocab WHERE id = ?", ((vid,) for vid in orphans))
+    return len(orphans)
 
 
 # ── Vocab helpers ─────────────────────────────────────────────────────────────
@@ -571,13 +562,24 @@ def update_lesson(
     lesson_id: int,
     title: str,
     story_context: str,
-    vocab_ids_json: str,
+    vocab_ids_json: str | list,
     thumbnail: str = None,
     story_state: str = None,
 ) -> None:
     """Cập nhật thông tin Lesson và đồng bộ bảng Progress."""
+    vocab_ids = parse_vocab_ids(vocab_ids_json)
+    selected_ids = set(vocab_ids)
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        lesson = conn.execute("SELECT vocab_ids FROM Lessons WHERE id = ?", (lesson_id,)).fetchone()
+        if lesson is None:
+            raise ValueError("Không tìm thấy bài học để cập nhật.")
+        try:
+            old_ids = set(parse_vocab_ids(lesson["vocab_ids"]))
+        except ValueError:
+            old_ids = set()
+        vocab_ids_json = json.dumps(vocab_ids)
         if story_state is not None:
             conn.execute("""
                 UPDATE Lessons
@@ -591,22 +593,19 @@ def update_lesson(
                 WHERE id = ?
             """, (title, story_context, vocab_ids_json, thumbnail, lesson_id))
 
-        # Đồng bộ khởi tạo Progress cho các từ mới thêm vào bài
-        if vocab_ids_json:
-            try:
-                raw_ids = json.loads(vocab_ids_json) if isinstance(vocab_ids_json, str) else vocab_ids_json
-                if isinstance(raw_ids, list):
-                    for vid in raw_ids:
-                        if isinstance(vid, (int, str)) and str(vid).isdigit():
-                            conn.execute("""
-                                INSERT OR IGNORE INTO Progress (lesson_id, vocab_id, status, score)
-                                VALUES (?, ?, 'unseen', 0)
-                            """, (lesson_id, int(vid)))
-            except Exception:
-                pass
-
+        progress_ids = {
+            row["vocab_id"] for row in conn.execute("SELECT vocab_id FROM Progress WHERE lesson_id = ?", (lesson_id,))
+        }
+        conn.executemany(
+            "DELETE FROM Progress WHERE lesson_id = ? AND vocab_id = ?",
+            ((lesson_id, vid) for vid in progress_ids - selected_ids),
+        )
+        conn.executemany(
+            "INSERT INTO Progress (lesson_id, vocab_id, status, score) VALUES (?, ?, 'unseen', 0)",
+            ((lesson_id, vid) for vid in selected_ids - progress_ids),
+        )
+        _delete_detached_vocab(conn, old_ids - selected_ids)
         conn.commit()
-        cleanup_orphaned_vocab(conn)
     finally:
         conn.close()
 
@@ -642,41 +641,19 @@ def delete_lesson(lesson_id: int) -> None:
     """Xóa bài học, toàn bộ Progress và các từ vựng mồ côi thuộc bài học đó."""
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT vocab_ids FROM Lessons WHERE id = ?", (lesson_id,)).fetchone()
-        old_vocab_ids = []
-        if row and row["vocab_ids"]:
-            try:
-                raw = json.loads(row["vocab_ids"])
-                if isinstance(raw, list):
-                    old_vocab_ids = [int(x) for x in raw if isinstance(x, (int, str)) and str(x).isdigit()]
-            except Exception:
-                pass
+        if row is None:
+            return
+        try:
+            old_vocab_ids = set(parse_vocab_ids(row["vocab_ids"]))
+        except ValueError:
+            old_vocab_ids = set()
 
         conn.execute("DELETE FROM Lessons WHERE id = ?", (lesson_id,))
+        count = _delete_detached_vocab(conn, old_vocab_ids)
         conn.commit()
-
-        if old_vocab_ids:
-            remaining_rows = conn.execute("SELECT vocab_ids FROM Lessons").fetchall()
-            active_ids = set()
-            for r in remaining_rows:
-                if r["vocab_ids"]:
-                    try:
-                        v_ids = json.loads(r["vocab_ids"])
-                        if isinstance(v_ids, list):
-                            for x in v_ids:
-                                if isinstance(x, (int, str)) and str(x).isdigit():
-                                    active_ids.add(int(x))
-                    except Exception:
-                        pass
-
-            orphans = [vid for vid in old_vocab_ids if vid not in active_ids]
-            if orphans:
-                placeholders = ",".join("?" for _ in orphans)
-                conn.execute(f"DELETE FROM Vocab WHERE id IN ({placeholders})", orphans)
-                conn.commit()
-            logger.info("Đã xóa lesson id=%s thành công, dọn dẹp %d từ vựng mồ côi: %s", lesson_id, len(orphans), orphans)
-        else:
-            logger.info("Đã xóa lesson id=%s thành công", lesson_id)
+        logger.info("Đã xóa lesson id=%s thành công, dọn dẹp %d từ vựng mồ côi", lesson_id, count)
     except Exception as e:
         logger.error("Lỗi khi xóa bài học id=%s: %s", lesson_id, e, exc_info=True)
         raise
@@ -692,6 +669,7 @@ def upsert_vocab(fields: dict) -> int:
 
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             "SELECT id FROM Vocab WHERE LOWER(word) = LOWER(?)", (word,)
         ).fetchone()

@@ -1,6 +1,7 @@
 """Regression checks that do not need a microphone, downloaded model or API key."""
 import asyncio
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,11 +12,13 @@ import flet as ft
 from components.quiz_renderer import build_quiz_view
 from components.flashcard import build_flashcard_view, show_pronunciation_modal
 from components.theme import TEXT_GRAY
+from flashcard_reviews import record_practice, load_lesson_reviews
 
 import audio_processor as audio
 import database
 import ingestion
-from lesson_pipeline import _normalize_flashcard
+import main
+from lesson_pipeline import _fill, _normalize_flashcard, _normalize_question
 
 
 class LessonImportTests(unittest.TestCase):
@@ -55,6 +58,41 @@ class LessonImportTests(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual(len(json.loads(database.get_lesson_by_id(result["lesson_id"])["vocab_ids"])), 1)
         self.assertEqual(database.get_total_vocab_count(), 1)
+
+    def test_edit_removes_only_detached_vocab_and_its_lesson_progress(self):
+        standalone = database.upsert_vocab({"word": "standalone"})
+        first = ingestion.load_lesson_from_dict({"title": "First", "vocab": [
+            {"word": "shared"}, {"word": "only here"},
+        ]})["lesson_id"]
+        second = ingestion.load_lesson_from_dict({"title": "Second", "vocab": [{"word": "shared"}]})["lesson_id"]
+        shared, single = json.loads(database.get_lesson_by_id(first)["vocab_ids"])
+        record_practice(first, shared, "first-practice", "RECALL", "recognition")
+        record_practice(second, shared, "second-practice", "EASY", "recognition")
+
+        database.update_lesson(first, "First", "", [])
+
+        self.assertEqual(load_lesson_reviews(first), {})
+        self.assertEqual(load_lesson_reviews(second)[shared].seen, 1)
+        self.assertIsNone(database.get_vocab_by_id(single))
+        self.assertIsNotNone(database.get_vocab_by_id(standalone))
+        database.update_lesson(first, "First", "", [str(shared), shared])
+        self.assertEqual(json.loads(database.get_lesson_by_id(first)["vocab_ids"]), [shared])
+        self.assertEqual(load_lesson_reviews(first)[shared].seen, 0)
+
+    def test_edit_with_unknown_vocab_rolls_back_the_entire_change(self):
+        lesson = ingestion.load_lesson_from_dict({"title": "Original", "vocab": [{"word": "rain"}]})["lesson_id"]
+        before = database.get_lesson_by_id(lesson)
+        with self.assertRaises(sqlite3.IntegrityError):
+            database.update_lesson(lesson, "Invalid", "Updated story", "[999]")
+        self.assertEqual(database.get_lesson_by_id(lesson), before)
+        self.assertEqual(len(load_lesson_reviews(lesson)), 1)
+
+    def test_vocabulary_list_opens_for_entries_without_optional_fields(self):
+        ingestion.load_lesson_from_dict({"title": "New", "vocab": [{"word": "rain"}]})
+        page = Mock()
+        main.show_vocab_list_dialog(page)
+        dialog = page.show_dialog.call_args.args[0]
+        self.assertIsInstance(dialog, ft.AlertDialog)
 
     def test_sample_import_export(self):
         sample = Path(__file__).resolve().parents[1] / "lessons/example_lesson.json"
@@ -219,6 +257,17 @@ class PronunciationTests(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["distance"], 0)
 
+    @unittest.skipUnless(audio.AI_AVAILABLE, "Requires Levenshtein")
+    def test_short_words_require_an_exact_match_and_long_words_allow_minor_errors(self):
+        model = Mock()
+        with patch.object(audio, "get_whisper_model", return_value=(model, "")):
+            for expected, heard, passed in (
+                ("go", "no", False), ("go", "Go!", True), ("equilibrium", "equillibrium", True),
+            ):
+                with self.subTest(expected=expected, heard=heard):
+                    model.transcribe.return_value = ([SimpleNamespace(text=heard)], None)
+                    self.assertEqual(audio.check_pronunciation(str(self.wav), expected)["passed"], passed)
+
     def test_recording_failure_skips_recognition(self):
         with patch.object(audio, "record_audio", side_effect=RuntimeError("No mic")), patch.object(audio, "check_pronunciation") as recognize:
             self.assertUnavailable(audio.verify_voice_pronunciation("hello"))
@@ -239,6 +288,84 @@ class PronunciationTests(unittest.TestCase):
         with patch.object(audio, "SD_AVAILABLE", False):
             with self.assertRaises(RuntimeError):
                 audio.record_audio(str(self.wav))
+
+
+class QuizAnswerTests(unittest.TestCase):
+    @staticmethod
+    def find_button(view, label):
+        def children(control):
+            yield control
+            if isinstance(getattr(control, "content", None), ft.Control):
+                yield from children(control.content)
+            for child in getattr(control, "controls", []):
+                yield from children(child)
+
+        return next(control for control in children(view) if (
+            isinstance(control, ft.Container)
+            and control.on_click
+            and any(isinstance(child, ft.Text) and child.value == label for child in children(control))
+        ))
+
+    def test_unscramble_can_choose_tokens_after_using_the_last_list_entry(self):
+        scored = Mock()
+        view = build_quiz_view({
+            "type": "unscramble", "fragments": ["learn", "today", "I"],
+            "correct_order": ["malformed", 0, 1], "correct_sentence": "I learn today",
+        }, on_answer=scored)
+        with patch.object(ft.Control, "update"):
+            for word in ("I", "learn", "today"):
+                self.find_button(view, word).on_click(None)
+            self.find_button(view, "NỘP BÀI").on_click(None)
+        scored.assert_called_once_with(True, "")
+
+    def test_generated_and_imported_choice_answers_can_use_option_text(self):
+        question = {"options": ["The sun", "Room 101"], "correct": "Room 101"}
+        normalized = _normalize_question(question)
+        self.assertEqual(normalized["correct"], 1)
+        multiple = _normalize_question({
+            "type": "multiple", "options": ["The sun", "Yes, today", "Room 101"],
+            "correct_answers": ["Yes, today", "Room 101"],
+        })
+        self.assertEqual(multiple["correct"], [1, 2])
+        for data in (question, normalized):
+            with self.subTest(data=data), patch.object(ft.Control, "update"):
+                scored = Mock()
+                view = build_quiz_view(data, on_answer=scored)
+                self.find_button(view, "Room 101").on_click(None)
+                self.find_button(view, "NỘP BÀI").on_click(None)
+                self.assertTrue(scored.call_args.args[0])
+
+    def test_generated_non_choice_answers_are_preserved(self):
+        self.assertEqual(_normalize_question({"type": "typing_exact", "correct": "pump"})["correct"], "pump")
+        self.assertEqual(_normalize_question({"type": "true_false", "correct": "true"})["correct"], "true")
+
+    def test_prompt_expands_only_placeholders_from_the_template(self):
+        self.assertEqual(
+            _fill("{story} | {notes} | {unknown}", story="Story about {notes}", notes="A note"),
+            "Story about {notes} | A note | {unknown}",
+        )
+
+    def test_shuffle_keeps_all_master_challenges_at_the_end(self):
+        questions = [{"q": "Master one", "is_master": True}, {"q": "Regular"},
+                     {"q": "Master two", "instruction": "Final Evaluation"}]
+        lesson = {"title": "Reading", "story_context": "", "questions_json": json.dumps(questions)}
+        with patch.object(main, "get_lesson_by_id", return_value=lesson), patch.object(
+            main, "build_reading_view", return_value=ft.Text()
+        ) as reading:
+            main.build_reading_session(Mock(), 1, Mock(), shuffle=True)
+        self.assertEqual(reading.call_args.args[0]["questions"], [questions[1], questions[0], questions[2]])
+
+
+class ClipboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_copies_unicode_and_reports_actual_result(self):
+        page = Mock(data={"clipboard": Mock(set=AsyncMock(side_effect=[None, RuntimeError("denied")]))})
+        text = "Nghĩa tiếng Việt"
+        await main.copy_to_clipboard(page, text, "Đã sao chép")
+        page.data["clipboard"].set.assert_awaited_once_with(text)
+        self.assertEqual(page.show_dialog.call_args.args[0].content.value, "Đã sao chép")
+
+        await main.copy_to_clipboard(page, text, "Đã sao chép")
+        self.assertEqual(page.show_dialog.call_args.args[0].content.value, "Không thể sao chép vào bộ nhớ tạm.")
 
 
 class SpeechQuizTests(unittest.TestCase):

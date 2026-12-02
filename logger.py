@@ -358,7 +358,7 @@ def log_system_diagnostics():
             try:
                 mod = __import__(lib)
                 libs[lib] = getattr(mod, "__version__", "Available")
-            except ImportError as e:
+            except (ImportError, OSError) as e:
                 libs[lib] = f"MISSING ({e})"
         logger.info(f"[THƯ VIỆN] Trạng thái packages: {libs}")
 

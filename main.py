@@ -31,7 +31,7 @@ from database import (
     get_all_vocab_with_stats,
 )
 from flashcard_reviews import (
-    QUICK_REVIEW_WAIT, REVIEW_MODES, ReviewProgress, load_lesson_reviews,
+    QUICK_REVIEW_WAIT, REVIEW_MODES, ReviewProgress, get_fsrs_vocab_stats, load_lesson_reviews,
     prepare_lesson_reviews, quick_review_gap, quick_review_ready, quick_score,
     record_practice, record_review, record_skip, review_time,
 )
@@ -105,28 +105,16 @@ def get_flashcard_review_mode(settings: dict) -> str:
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def copy_to_clipboard(page: ft.Page, text: str) -> bool:
-    """Sao chép chuỗi văn bản vào bộ nhớ tạm (Clipboard) của hệ thống (hỗ trợ Unicode UTF-16LE)."""
-    success = False
+async def copy_to_clipboard(page: ft.Page, text: str, success_message: str) -> None:
     try:
-        if hasattr(page, "set_clipboard"):
-            page.set_clipboard(text)
-            success = True
-        elif hasattr(page, "clipboard"):
-            page.clipboard = text
-            success = True
+        await page.data["clipboard"].set(text)
     except Exception:
-        pass
-
-    try:
-        import subprocess
-        creationflags = 0x08000000 if os.name == "nt" else 0
-        subprocess.run(["clip"], input=text.encode("utf-16le"), check=True, creationflags=creationflags)
-        success = True
-    except Exception:
-        pass
-
-    return success
+        logger.warning("Không thể sao chép vào bộ nhớ tạm.", exc_info=True)
+        snack = ft.SnackBar(ft.Text("Không thể sao chép vào bộ nhớ tạm."), bgcolor="#991b1b")
+    else:
+        snack = ft.SnackBar(ft.Text(success_message), bgcolor="#166534")
+    page.show_dialog(snack)
+    page.update()
 
 
 def speak_text(page: ft.Page, text: str, voice: str = None, *, card=None):
@@ -177,7 +165,7 @@ def show_vocab_list_dialog(page: ft.Page, initial_mode: str = "all", on_navigate
     Hộp thoại danh sách từ vựng trong tất cả các bài học.
     Hỗ trợ 2 chế độ:
       - 'all': Tất cả từ vựng trong toàn bộ các bài học
-      - 'mastered': Từ vựng đã thuộc (Score >= 6 hoặc status = 'mastered')
+      - 'mastered': Từ vựng đã thuộc theo chế độ ôn đã chọn
     Tính năng:
       - Tải sẵn toàn bộ từ vựng và lọc tức thì (dưới 5ms) qua ListView ảo hóa
       - Tìm kiếm tức thì theo từ, nghĩa VI, nghĩa EN, bài học
@@ -185,6 +173,11 @@ def show_vocab_list_dialog(page: ft.Page, initial_mode: str = "all", on_navigate
       - Phát âm âm thanh Edge-TTS
     """
     all_vocabs = get_all_vocab_with_stats(mastered_only=False)
+    fsrs_mode = get_flashcard_review_mode(load_settings()) == "fsrs"
+    if fsrs_mode:
+        stats = get_fsrs_vocab_stats()
+        for vocab in all_vocabs:
+            vocab["max_score"], vocab["is_mastered"] = stats.get(vocab["id"], (0, False))
     lesson_names = sorted(list({lt for v in all_vocabs for lt in v.get("lesson_titles", [])}))
     mastered_count_total = sum(1 for v in all_vocabs if v.get("is_mastered"))
 
@@ -308,9 +301,9 @@ def show_vocab_list_dialog(page: ft.Page, initial_mode: str = "all", on_navigate
     card_idx_texts = []
 
     for idx, vocab in enumerate(all_vocabs):
-        word = vocab.get("word", "")
-        pos = vocab.get("pos", "")
-        ipa = vocab.get("ipa", "") or vocab.get("ipa_uk", "")
+        word = vocab.get("word") or ""
+        pos = vocab.get("pos") or ""
+        ipa = vocab.get("ipa") or vocab.get("ipa_uk") or ""
         def_vi = vocab.get("definition_vi") or vocab.get("definition_vi_simple") or ""
         def_en = vocab.get("definition_short_en") or vocab.get("definition_simple_en") or ""
         ex_en = vocab.get("example_en") or ""
@@ -318,7 +311,7 @@ def show_vocab_list_dialog(page: ft.Page, initial_mode: str = "all", on_navigate
         lesson_titles = vocab.get("lesson_titles") or []
         max_score = vocab.get("max_score", 0)
         is_mastered = vocab.get("is_mastered", False)
-        score_str = f"{max_score:g}" if isinstance(max_score, (int, float)) else str(max_score)
+        score_str = _format_mastery_score(max_score) if fsrs_mode else f"{max_score:g}"
 
         if is_mastered:
             badge_score = ft.Container(
@@ -718,7 +711,7 @@ def show_log_viewer_dialog(page: ft.Page):
         on_change=lambda e: (search_query.__setitem__(0, e.control.value), refresh_logs()),
     )
 
-    def copy_all_logs(e=None):
+    async def copy_all_logs(e=None):
         if not mem_handler:
             return
         entries = mem_handler.get_history(level=active_filter[0], query=search_query[0], limit=500)
@@ -728,9 +721,7 @@ def show_log_viewer_dialog(page: ft.Page):
             if it.get("exc_text"):
                 lines.append(it["exc_text"])
         text_to_copy = "\n".join(lines)
-        copy_to_clipboard(page, text_to_copy)
-        page.show_dialog(ft.SnackBar(ft.Text(f"✓ Đã sao chép {len(entries)} bản ghi log vào Clipboard!"), bgcolor=TEXT_DARK))
-        page.update()
+        await copy_to_clipboard(page, text_to_copy, f"✓ Đã sao chép {len(entries)} bản ghi log vào Clipboard!")
 
     def clear_memory_logs(e=None):
         if mem_handler:
@@ -805,10 +796,8 @@ def handle_export_lesson(page: ft.Page, lesson_id: int, lesson_title: str):
             except Exception:
                 pass
 
-        def copy_json(e):
-            copy_to_clipboard(page, json_str)
-            page.show_dialog(ft.SnackBar(ft.Text("✓ Đã sao chép toàn bộ JSON bài học vào Clipboard!"), bgcolor="#166534"))
-            page.update()
+        async def copy_json(e):
+            await copy_to_clipboard(page, json_str, "✓ Đã sao chép toàn bộ JSON bài học vào Clipboard!")
 
         dlg = ft.AlertDialog(
             modal=True,
@@ -1270,13 +1259,8 @@ def build_create_screen(page: ft.Page, on_success, on_lock_nav=None) -> ft.Contr
         ']'
     )
 
-    def copy_manual_sample(e):
-        copy_to_clipboard(page, manual_sample_json)
-        page.show_dialog(ft.SnackBar(ft.Text("📋 Đã sao chép mẫu JSON Array vào bộ nhớ tạm!"), bgcolor="#166534"))
-        try:
-            page.update()
-        except Exception:
-            pass
+    async def copy_manual_sample(e):
+        await copy_to_clipboard(page, manual_sample_json, "📋 Đã sao chép mẫu JSON Array vào bộ nhớ tạm!")
 
     vocab_preview = ft.Container(
         content=ft.Column([
@@ -1416,15 +1400,10 @@ def build_create_screen(page: ft.Page, on_success, on_lock_nav=None) -> ft.Contr
         except Exception:
             pass
 
-    def copy_active_sample(e):
+    async def copy_active_sample(e):
         val = array_sample_json if current_mode["type"] == "array" else full_sample_json
-        copy_to_clipboard(page, val)
         lbl = "Mảng JSON Array" if current_mode["type"] == "array" else "Mẫu JSON toàn bài"
-        page.show_dialog(ft.SnackBar(ft.Text(f"📋 Đã sao chép {lbl} vào bộ nhớ tạm!"), bgcolor="#166534"))
-        try:
-            page.update()
-        except Exception:
-            pass
+        await copy_to_clipboard(page, val, f"📋 Đã sao chép {lbl} vào bộ nhớ tạm!")
 
     btn_mode_array = ft.Container(
         content=ft.Text("MẢNG JSON ARRAY", size=9, weight=ft.FontWeight.W_800, color=BG_WHITE),
@@ -3321,7 +3300,7 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
                 nonlocal graded
                 if practice:
                     graded = record_practice(lesson_id, vid, attempt, rating, exercise)
-                    return f"Đã học {card.seen + 1} lượt" if graded else "Lượt học đã được ghi nhận."
+                    return f"Đã học {card.seen + 1} lượt" if graded else "Tiến độ đã thay đổi. Chuyển thẻ để làm mới."
                 updated = record_review(lesson_id, vid, attempt, rating, exercise, review_mode, gap=gap)
                 graded = updated is not None
                 if updated is None:
@@ -3949,14 +3928,20 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
     # ── Save / Delete lesson ─────────────────────────────────────────────────
     def save_all(e=None):
         new_ids = json.dumps([v["id"] for v in state["vocab_order"]])
-        update_lesson(
-            lesson_id,
-            title=(title_inp.value or "").strip() or lesson.get("title", "Bài học"),
-            story_context=(story_inp.value or "").strip(),
-            vocab_ids_json=new_ids,
-            thumbnail=state["thumbnail"] or None,
-        )
-        page.show_dialog(ft.SnackBar(ft.Text("✓ Đã lưu bài học thành công!"), bgcolor="#166534"))
+        try:
+            update_lesson(
+                lesson_id,
+                title=(title_inp.value or "").strip() or lesson.get("title", "Bài học"),
+                story_context=(story_inp.value or "").strip(),
+                vocab_ids_json=new_ids,
+                thumbnail=state["thumbnail"] or None,
+            )
+        except Exception:
+            logger.exception("Không thể lưu bài học id=%s.", lesson_id)
+            snack = ft.SnackBar(ft.Text("Không thể lưu bài học. Hãy kiểm tra danh sách từ và thử lại."), bgcolor="#991b1b")
+        else:
+            snack = ft.SnackBar(ft.Text("✓ Đã lưu bài học thành công!"), bgcolor="#166534")
+        page.show_dialog(snack)
         page.update()
 
     editor_hotkeys = load_hotkeys(load_settings())
@@ -4107,19 +4092,16 @@ def build_reading_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool 
 
     # Đảo thứ tự câu hỏi nếu người dùng chọn chế độ đảo câu (giữ Master Challenge luôn ở cuối cùng)
     if shuffle and questions:
-        master_q = None
+        master_qs = []
         other_qs = []
         for q in questions:
             inst = str(q.get("instruction", "")).lower()
             if "master" in inst or "final evaluation" in inst or q.get("is_master"):
-                master_q = q
+                master_qs.append(q)
             else:
                 other_qs.append(q)
         random.shuffle(other_qs)
-        if master_q:
-            questions = other_qs + [master_q]
-        else:
-            questions = other_qs
+        questions = other_qs + master_qs
     
     vocab_list = []
     try:
@@ -4216,7 +4198,8 @@ def main(page: ft.Page) -> None:
     page.theme_mode = ft.ThemeMode.LIGHT
     page.bgcolor    = BG_PAGE
     page.padding    = 0
-    page.data = {"audio_player": PageAudioPlayer(page)}
+    clipboard = ft.Clipboard()
+    page.data = {"audio_player": PageAudioPlayer(page), "clipboard": clipboard}
     # Roboto is bundled with the Flet client and works without a font CDN.
     page.theme = ft.Theme(font_family="Roboto")
 
@@ -4292,7 +4275,9 @@ def main(page: ft.Page) -> None:
         layout.controls[0] = make_sidebar(route)
 
         if route == "dashboard":
-            content_area.content = build_dashboard(page, navigate, show_vocab_list_dialog)
+            content_area.content = build_dashboard(
+                page, navigate, show_vocab_list_dialog, review_mode=get_flashcard_review_mode(load_settings()),
+            )
         elif route == "lessons":
             content_area.content = build_lessons_screen(page, start_active_session, open_lesson_editor)
         elif route == "random":
@@ -4340,7 +4325,9 @@ def main(page: ft.Page) -> None:
         content_area,
     ]
     
-    content_area.content = build_dashboard(page, navigate, show_vocab_list_dialog)
+    content_area.content = build_dashboard(
+        page, navigate, show_vocab_list_dialog, review_mode=get_flashcard_review_mode(settings),
+    )
     
     page.add(layout)
 

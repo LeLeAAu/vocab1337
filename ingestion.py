@@ -160,6 +160,7 @@ def _ingest(data: dict | list) -> dict:
     # 3. Bắt đầu transaction
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
 
         # 3a. Insert vocab items, thu thập vocab_ids

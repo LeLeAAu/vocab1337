@@ -11,6 +11,19 @@ from components.audio_player import PageAudioPlayer
 
 
 class AudioPlaybackTests(unittest.TestCase):
+    def test_cache_distinguishes_spoken_text_case(self):
+        path = tts.get_cache_path("Polish", tts.DEFAULT_VOICE, tts.DEFAULT_RATE)
+        self.assertNotEqual(path, tts.get_cache_path("polish", tts.DEFAULT_VOICE, tts.DEFAULT_RATE))
+        self.assertEqual(path, tts.get_cache_path(" Polish ", tts.DEFAULT_VOICE, tts.DEFAULT_RATE))
+
+    def test_windows_fallback_passes_spoken_text_as_data(self):
+        text = "‘We’re ready,’ she said."
+        with patch.object(tts.os, "name", "nt"), patch.object(tts.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertTrue(tts._sapi_fallback(text, tts._native_request))
+        self.assertNotIn(text, popen.call_args.args[0][-1])
+        self.assertEqual(popen.call_args.kwargs["env"]["VOCAB1337_SAPI_TEXT"], text)
+
     def test_browser_receives_cached_audio_without_native_player(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tts, 'CACHE_DIR', folder), patch.object(tts.threading, 'Thread') as thread, patch.object(tts, 'play_audio_file') as native:
             path = Path(tts.get_cache_path('hello', tts.DEFAULT_VOICE, tts.DEFAULT_RATE))

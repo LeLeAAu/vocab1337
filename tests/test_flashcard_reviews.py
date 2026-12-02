@@ -182,6 +182,8 @@ class LessonReviewTests(unittest.TestCase):
                 self.rate(index, f"easy-{days}-{index}", "EASY", now=rated_at)
         self.assertEqual(self.progress(now=rated_at).mastery_score, 6)
         self.assertTrue(self.progress(now=rated_at).completed("fsrs"))
+        self.assertEqual(reviews.get_fsrs_vocab_stats(rated_at), {vid: (6, True) for vid in self.ids})
+        self.assertEqual(database.get_mastered_count(), 0)
         page = Mock(data={"audio_player": Mock()})
         with patch.object(main, "review_time", return_value=rated_at):
             lessons = main.build_lessons_screen(page, Mock(), Mock())
@@ -191,6 +193,7 @@ class LessonReviewTests(unittest.TestCase):
         before = self.progress(now=later)
         self.assertLess(before.mastery_score, 6)
         self.assertFalse(before.completed("fsrs"))
+        self.assertEqual(reviews.get_fsrs_vocab_stats(later)[self.ids[0]], (before.mastery_score, False))
         self.rate(0, "lapse", "FORGOT", "fsrs", later)
         self.assertLess(self.progress(now=later).mastery_score, before.mastery_score)
 
@@ -214,6 +217,19 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress(), before)
         with database.get_connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews WHERE mode = 'skip'").fetchone()[0], 1)
+
+    def test_old_session_cannot_recreate_progress_for_a_removed_word(self):
+        other = ingestion.load_lesson_from_dict({
+            "title": "Other lesson", "vocab": [{"word": "alpha"}],
+        })["lesson_id"]
+        self.choose("fsrs")
+        database.update_lesson(self.lesson_id, "Words", "", self.ids[1:])
+        self.choose("fsrs")
+        self.assertFalse(reviews.record_practice(self.lesson_id, self.ids[0], "old-practice", "RECALL", "recognition"))
+        reviews.record_skip(self.lesson_id, self.ids[0], "old-skip", "recognition")
+        self.assertIsNone(self.rate(0, "old-review", "EASY", "fsrs"))
+        self.assertNotIn(self.ids[0], reviews.load_lesson_reviews(self.lesson_id))
+        self.assertIn(self.ids[0], reviews.load_lesson_reviews(other))
 
     def test_rating_at_the_boundary_uses_the_documented_conversion_table(self):
         for score, stability in enumerate(reviews.STABILITY_THRESHOLDS, 1):

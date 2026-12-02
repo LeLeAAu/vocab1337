@@ -33,10 +33,11 @@ LEXICAL & LEARNING REQUIREMENTS
    - Accurate, clear English definition (10-25 words) explaining the core concept.
 
 5. definition_minimal_en:
-   - Ultra-concise core meaning for rapid flashcard recall (3-8 words).
+   - Ultra-concise English core meaning (3-8 words).
 
-6. definition_vi_simple:
-   - Natural Vietnamese definition without awkward translationese.
+6. Vietnamese definitions:
+   - definition_vi_simple: Short, natural Vietnamese equivalent for quick recall, preferably a word or short phrase.
+   - definition_vi: Fuller Vietnamese explanation of the same sense in one natural sentence. Add detail beyond definition_vi_simple.
 
 7. nuance_en (INTRINSIC LEXICAL NUANCE OF THE WORD ITSELF):
    - Explain the INTRINSIC lexical nuance, connotation (positive, negative, neutral, pejorative), formality level, and semantic flavor of the word "{word}" ITSELF in general English.
@@ -85,8 +86,9 @@ Every field is strictly mandatory. DO NOT truncate or omit any field. DO NOT out
   "pos": "<part of speech: noun, verb, adjective, adverb>",
   "ipa_uk": "<British English IPA strictly for the specific word '{word}' in slashes /.../, or \"\" if unsure>",
   "definition_simple_en": "<clear English definition explaining core concept, 10-25 words>",
-  "definition_minimal_en": "<ultra-concise English definition for quick flashcard recall, 3-8 words>",
-  "definition_vi_simple": "<accurate, natural Vietnamese definition>",
+  "definition_minimal_en": "<ultra-concise English definition, 3-8 words>",
+  "definition_vi_simple": "<short Vietnamese equivalent for quick recall>",
+  "definition_vi": "<one-sentence detailed Vietnamese explanation of the same sense>",
   "nuance_en": "<intrinsic lexical nuance, connotation, formality level of {word} itself in general English>",
   "nuance_vi": "<natural Vietnamese explanation of intrinsic lexical nuance>",
   "example_en": "<compelling English sentence explicitly containing {word} anchored in the story>",

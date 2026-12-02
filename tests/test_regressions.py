@@ -8,11 +8,13 @@ from unittest.mock import Mock, PropertyMock, patch
 
 import flet as ft
 from components.quiz_renderer import build_quiz_view
-from components.flashcard import show_pronunciation_modal
+from components.flashcard import build_flashcard_view, show_pronunciation_modal
+from components.theme import TEXT_GRAY
 
 import audio_processor as audio
 import database
 import ingestion
+from lesson_pipeline import _normalize_flashcard
 
 
 class LessonImportTests(unittest.TestCase):
@@ -60,6 +62,85 @@ class LessonImportTests(unittest.TestCase):
         exported = database.export_lesson_to_dict(result["lesson_id"])
         self.assertEqual(exported["title"], "The Last Forest")
         self.assertEqual(len(exported["vocab"]), 3)
+
+    def test_vietnamese_definitions_survive_generation_and_import(self):
+        card = _normalize_flashcard({"word": "pump"}, {"flashcard": {
+            "definition_vi_simple": "máy bơm",
+            "definition_vi": "Thiết bị dùng để di chuyển chất lỏng.",
+        }})
+        result = ingestion.load_lesson_from_dict({"title": "Test", "vocab": [card]})
+        self.assertTrue(result["success"], result)
+
+        update = ingestion.load_lesson_from_dict({"title": "Update", "vocab": [{
+            "word": "pump", "definition_vi_simple": "bơm",
+        }]})
+        self.assertTrue(update["success"], update)
+        exported = database.export_lesson_to_dict(result["lesson_id"])["vocab"][0]
+        self.assertEqual(exported["definition_vi_simple"], "bơm")
+        self.assertEqual(exported["definition_vi"], "Thiết bị dùng để di chuyển chất lỏng.")
+
+
+class FlashcardDefinitionTests(unittest.TestCase):
+    def visible_text(self, control):
+        if not control.visible:
+            return
+        if isinstance(control, ft.Text):
+            yield control
+        content = getattr(control, "content", None)
+        if isinstance(content, ft.Control):
+            yield from self.visible_text(content)
+        for child in getattr(control, "controls", []):
+            yield from self.visible_text(child)
+
+    def test_english_definitions_are_hidden_before_flip(self):
+        vocab = {
+            "word": "pump", "definition_vi_simple": "máy bơm",
+            "definition_minimal_en": "A mechanical device moving fluids.",
+            "definition_simple_en": "A device that moves fluids by applying pressure.",
+        }
+        for score in (0, 2.9, 3, 5):
+            with self.subTest(score=score):
+                view = build_flashcard_view(vocab, score=score, auto_speak_threshold=0)
+                texts = [text.value for text in self.visible_text(view)]
+                self.assertNotIn(vocab["definition_minimal_en"], "\n".join(texts))
+                self.assertNotIn(vocab["definition_simple_en"], "\n".join(texts))
+                self.assertEqual("Gợi ý: máy bơm" in texts, score >= 3)
+
+    def test_back_shows_short_vietnamese_meaning_above_details(self):
+        vocab = {
+            "word": "pump", "definition_vi_simple": "máy bơm",
+            "definition_vi": "Thiết bị dùng để di chuyển chất lỏng.",
+            "definition_minimal_en": "A mechanical device moving fluids.",
+            "definition_simple_en": "A device that moves fluids by applying pressure.",
+        }
+        flip = {}
+        view = build_flashcard_view(vocab, score=3, flip_ref=flip)
+        answer = next(control for control in view.controls[0].content.controls if isinstance(control, ft.TextField))
+        answer.value = "pump"
+        answer.on_submit(None)
+        self.assertTrue(flip["is_flipped"]())
+        texts = {text.value: text for text in self.visible_text(view)}
+        self.assertNotIn(vocab["definition_minimal_en"], "\n".join(texts))
+        order = list(texts)
+        self.assertLess(order.index("Nghĩa VN: máy bơm"), order.index(vocab["definition_vi"]))
+        self.assertLess(order.index(vocab["definition_vi"]), order.index(vocab["definition_simple_en"]))
+        for detail in (vocab["definition_vi"], vocab["definition_simple_en"]):
+            self.assertTrue(texts[detail].italic)
+            self.assertEqual(texts[detail].color, TEXT_GRAY)
+
+    def test_legacy_card_shows_one_vietnamese_meaning_and_omits_duplicated_english_summary(self):
+        vocab = {
+            "word": "pump", "definition_vi": "máy bơm",
+            "definition_short_en": "A mechanical device moving fluids.",
+            "definition_simple_en": "A mechanical device moving fluids.",
+        }
+        flip = {}
+        view = build_flashcard_view(vocab, score=3, flip_ref=flip)
+        self.assertIn("Gợi ý: máy bơm", [text.value for text in self.visible_text(view)])
+        flip["flip"]()
+        texts = [text.value for text in self.visible_text(view)]
+        self.assertEqual([text for text in texts if "máy bơm" in text], ["Nghĩa VN: máy bơm"])
+        self.assertNotIn(vocab["definition_short_en"], "\n".join(texts))
 
 
 class PronunciationTests(unittest.TestCase):

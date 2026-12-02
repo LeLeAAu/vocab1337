@@ -59,7 +59,6 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
     ipa_val = vocab.get("ipa_uk") or vocab.get("ipa")
     def_full_val = vocab.get("definition_simple_en") or vocab.get("definition_full_en")
     def_short_val = vocab.get("definition_minimal_en") or vocab.get("definition_short_en")
-    def_vi_val = vocab.get("definition_vi_simple") or vocab.get("definition_vi")
     usage_val = vocab.get("usage_distinction") or vocab.get("usage_note")
     tone_val = vocab.get("tone_en") or vocab.get("tone")
 
@@ -68,12 +67,12 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
         "pos":                  vocab.get("pos"),
         "ipa":                  ipa_val,
         "ipa_uk":               vocab.get("ipa_uk", ipa_val),
-        "definition_full_en":   def_full_val,
+        "definition_full_en":   vocab.get("definition_full_en") or def_full_val,
         "definition_simple_en": vocab.get("definition_simple_en", def_full_val),
         "definition_short_en":  def_short_val,
         "definition_minimal_en": vocab.get("definition_minimal_en", def_short_val),
-        "definition_vi":        def_vi_val,
-        "definition_vi_simple": vocab.get("definition_vi_simple", def_vi_val),
+        "definition_vi":        vocab.get("definition_vi"),
+        "definition_vi_simple": vocab.get("definition_vi_simple"),
         "nuance_en":            vocab.get("nuance_en"),
         "nuance_vi":            vocab.get("nuance_vi"),
         "example_en":           vocab.get("example_en"),

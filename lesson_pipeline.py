@@ -733,6 +733,10 @@ def _normalize_question(q_data: dict, expected_type: str = "single", question_nu
     return q
 
 
+def _vocab_definition_for_prompt(vocab: dict) -> str:
+    return vocab.get("definition_short_en") or vocab.get("definition_vi_simple") or vocab.get("definition_vi") or ""
+
+
 def _generate_one_question(
     question_number: int,
     total_questions: int,
@@ -762,20 +766,20 @@ def _generate_one_question(
             end_v_idx = question_number * vocab_count // total_questions
             assigned_items = vocab_list[start_v_idx:max(start_v_idx + 1, end_v_idx)]
             target_vocab_str = "; ".join(
-                f"{v.get('word', '')} ({v.get('pos') or 'n/a'}): {v.get('definition_short_en') or v.get('definition_vi') or ''}".strip()
+                f"{v.get('word', '')} ({v.get('pos') or 'n/a'}): {_vocab_definition_for_prompt(v)}".strip()
                 for v in assigned_items if v.get("word")
             ) or f"{assigned_items[0].get('word', '')}"
         else:
             target_vocab_item = vocab_list[(question_number - 1) % vocab_count]
             pos_val = target_vocab_item.get('pos') or 'n/a'
-            def_val = target_vocab_item.get('definition_short_en') or target_vocab_item.get('definition_vi') or ''
+            def_val = _vocab_definition_for_prompt(target_vocab_item)
             target_vocab_str = f"{target_vocab_item.get('word', '')} ({pos_val}): {def_val}".strip()
     else:
         target_vocab_str = "General academic context"
 
     # Tóm tắt toàn bộ danh sách từ vựng
     vocab_summary = "\n".join(
-        f"- {v.get('word', '')} ({v.get('pos') or 'n/a'}): {v.get('definition_short_en') or v.get('definition_vi') or ''}".strip()
+        f"- {v.get('word', '')} ({v.get('pos') or 'n/a'}): {_vocab_definition_for_prompt(v)}".strip()
         for v in vocab_list if v.get("word")
     )
 
@@ -841,7 +845,7 @@ def _generate_challenge(
     Tạo câu hỏi Final Evaluation (Master Challenge) tổng hợp toàn bộ câu chuyện.
     """
     vocab_summary = "\n".join(
-        f"- {v.get('word', '')} ({v.get('pos', 'n/a')}): {v.get('definition_short_en', v.get('definition_vi', ''))}"
+        f"- {v.get('word', '')} ({v.get('pos', 'n/a')}): {_vocab_definition_for_prompt(v)}"
         for v in vocab_list
     )
 
@@ -990,7 +994,6 @@ def _normalize_flashcard(vocab_item: dict, data: dict) -> dict:
         "definition_en": "definition_simple_en",
         "meaning_en": "definition_simple_en",
         "meaning_vi": "definition_vi_simple",
-        "definition_vi": "definition_vi_simple",
         "example": "example_en",
         "sentence": "example_en",
         "example_vietnamese": "example_vi",
@@ -1006,7 +1009,7 @@ def _normalize_flashcard(vocab_item: dict, data: dict) -> dict:
     updated = dict(vocab_item)
     for field in [
         "pos", "ipa_uk", "definition_simple_en", "definition_minimal_en",
-        "definition_vi_simple", "nuance_en", "nuance_vi", "example_en",
+        "definition_vi_simple", "definition_vi", "nuance_en", "nuance_vi", "example_en",
         "example_vi", "contrast", "contrast_vi", "usage_distinction",
         "usage_distinction_vi", "tone_en"
     ]:
@@ -1148,8 +1151,6 @@ def _normalize_flashcard(vocab_item: dict, data: dict) -> dict:
         updated["definition_full_en"] = updated["definition_simple_en"]
     if "definition_minimal_en" in updated and not updated.get("definition_short_en"):
         updated["definition_short_en"] = updated["definition_minimal_en"]
-    if "definition_vi_simple" in updated and not updated.get("definition_vi"):
-        updated["definition_vi"] = updated["definition_vi_simple"]
     if "usage_distinction" in updated and not updated.get("usage_note"):
         updated["usage_note"] = updated["usage_distinction"]
     if "tone_en" in updated and not updated.get("tone"):

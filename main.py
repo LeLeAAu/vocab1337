@@ -1160,7 +1160,7 @@ def build_create_screen(page: ft.Page, on_success, on_lock_nav=None) -> ft.Contr
                         if ":" in it or " - " in it:
                             sep = ":" if ":" in it else " - "
                             w, d = it.split(sep, 1)
-                            vocab_list.append({"word": w.strip(), "definition_vi": d.strip()})
+                            vocab_list.append({"word": w.strip(), "definition_vi_simple": d.strip()})
                         else:
                             vocab_list.append({"word": it})
             
@@ -3476,7 +3476,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
         pos  = vocab.get("pos", "")
         ipa  = vocab.get("ipa", "")
         def_en = vocab.get("definition_short_en", "")
-        def_vi = vocab.get("definition_vi", "")
+        def_vi = vocab.get("definition_vi_simple") or vocab.get("definition_vi") or ""
         ex_en  = vocab.get("example_en", "")
         total  = len(state["vocab_order"])
 
@@ -3488,7 +3488,8 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
             e_ipa      = ft.TextField(value=vocab.get("ipa",""), label="IPA", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
             e_def_en   = ft.TextField(value=vocab.get("definition_short_en",""), label="Định nghĩa EN (ngắn)", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
             e_def_full = ft.TextField(value=vocab.get("definition_full_en",""), label="Định nghĩa EN (đầy đủ)", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
-            e_def_vi   = ft.TextField(value=vocab.get("definition_vi",""), label="Định nghĩa VI", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
+            e_def_vi_short = ft.TextField(value=vocab.get("definition_vi_simple") or "", label="Nghĩa VN tóm tắt", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
+            e_def_vi = ft.TextField(value=vocab.get("definition_vi") or "", label="Nghĩa VN đầy đủ", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
             e_ex_en    = ft.TextField(value=vocab.get("example_en",""), label="Ví dụ EN", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0, multiline=True, min_lines=2)
             e_ex_vi    = ft.TextField(value=vocab.get("example_vi",""), label="Ví dụ VI", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0, multiline=True, min_lines=2)
             e_nuance   = ft.TextField(value=vocab.get("nuance_en",""), label="Nuance EN", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
@@ -3507,7 +3508,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
                     "definition_full_en": (e_def_full.value or "").strip(),
                     "definition_simple_en": (e_def_full.value or "").strip(),
                     "definition_vi": (e_def_vi.value or "").strip(),
-                    "definition_vi_simple": (e_def_vi.value or "").strip(),
+                    "definition_vi_simple": (e_def_vi_short.value or "").strip(),
                     "example_en": (e_ex_en.value or "").strip(),
                     "example_vi": (e_ex_vi.value or "").strip(),
                     "nuance_en": (e_nuance.value or "").strip(),
@@ -3536,7 +3537,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
                     ft.Text(f"✏ CHỈNH SỬA: {(word or '').upper()}", size=10, weight=ft.FontWeight.W_800, color="#3730a3", style=ft.TextStyle(letter_spacing=1.2)),
                     ft.Container(height=6),
                     ft.Row([e_word, e_pos], spacing=10),
-                    e_ipa, e_def_en, e_def_full, e_def_vi, e_ex_en, e_ex_vi, e_nuance,
+                    e_ipa, e_def_en, e_def_full, e_def_vi_short, e_def_vi, e_ex_en, e_ex_vi, e_nuance,
                     e_err,
                     ft.Container(height=4),
                     ft.Row([
@@ -3656,7 +3657,8 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
                                options=[ft.dropdown.Option(p) for p in ["noun","verb","adj","adv","phrase","idiom","other"]])
     add_ipa_f   = ft.TextField(label="IPA", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
     add_den_f   = ft.TextField(label="Định nghĩa EN (ngắn)", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
-    add_dvi_f   = ft.TextField(label="Định nghĩa VI", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
+    add_dvi_short_f = ft.TextField(label="Nghĩa VN tóm tắt", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
+    add_dvi_f   = ft.TextField(label="Nghĩa VN đầy đủ", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
     add_exen_f  = ft.TextField(label="Ví dụ EN", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0, multiline=True, min_lines=2)
     add_exvi_f  = ft.TextField(label="Ví dụ VI", dense=True, border_color=TEXT_DARK, border_width=2, border_radius=0)
     add_err_txt = ft.Text("", color="#991b1b", size=12, weight=ft.FontWeight.W_700)
@@ -3703,8 +3705,8 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
                 "definition_short_en": (add_den_f.value or "").strip(),
                 "definition_minimal_en": (add_den_f.value or "").strip(),
                 "definition_simple_en": (add_den_f.value or "").strip(),
-                "definition_vi": (add_dvi_f.value or "").strip(),
-                "definition_vi_simple": (add_dvi_f.value or "").strip(),
+                "definition_vi": (add_dvi_f.value or "").strip() or None,
+                "definition_vi_simple": (add_dvi_short_f.value or "").strip() or None,
                 "example_en": (add_exen_f.value or "").strip(),
                 "example_vi": (add_exvi_f.value or "").strip(),
             })
@@ -3712,7 +3714,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
             existing_ids = {v["id"] for v in state["vocab_order"]}
             if vid not in existing_ids:
                 state["vocab_order"].append(dict(new_v))
-            for f in [add_word_f, add_ipa_f, add_den_f, add_dvi_f, add_exen_f, add_exvi_f]:
+            for f in [add_word_f, add_ipa_f, add_den_f, add_dvi_short_f, add_dvi_f, add_exen_f, add_exvi_f]:
                 f.value = ""
             add_pos_f.value = "noun"
             add_err_txt.value = ""
@@ -3755,7 +3757,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
             ft.Text("THÊM TỪ VỰNG MỚI", size=9, weight=ft.FontWeight.W_800, color=TEXT_GRAY, style=ft.TextStyle(letter_spacing=1.5)),
             ft.Container(height=6),
             ft.Row([add_word_f, add_pos_f], spacing=10),
-            add_ipa_f, add_den_f, add_dvi_f, add_exen_f, add_exvi_f,
+            add_ipa_f, add_den_f, add_dvi_short_f, add_dvi_f, add_exen_f, add_exvi_f,
             add_err_txt,
             ft.Row([
                 nb_button("+ Thêm vào bài", on_click=do_add_vocab, bgcolor=TEXT_DARK, color=TEXT_WHITE),

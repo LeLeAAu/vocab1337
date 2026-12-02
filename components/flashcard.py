@@ -171,9 +171,15 @@ def build_flashcard_view(
     word = str(vocab.get("word") or "N/A")
     pos = str(vocab.get("pos") or "noun")
     ipa = str(vocab.get("ipa_uk") or vocab.get("ipa") or "")
-    def_minimal = str(vocab.get("definition_minimal_en") or vocab.get("definition_short_en") or "")
-    def_simple = str(vocab.get("definition_simple_en") or vocab.get("definition_full_en") or "")
-    def_vi = str(vocab.get("definition_vi_simple") or vocab.get("definition_vi") or "")
+    short_en_definitions = {
+        str(vocab.get(field) or "").strip()
+        for field in ("definition_minimal_en", "definition_short_en")
+    }
+    def_en_detail = str(vocab.get("definition_simple_en") or "").strip()
+    if not def_en_detail or def_en_detail in short_en_definitions:
+        def_en_detail = str(vocab.get("definition_full_en") or "").strip()
+    def_vi_detail = str(vocab.get("definition_vi") or "").strip()
+    def_vi_short = str(vocab.get("definition_vi_simple") or "").strip() or def_vi_detail
     ex_en = str(vocab.get("example_en") or "")
     ex_vi = str(vocab.get("example_vi") or "")
     contrast = str(vocab.get("contrast") or "")
@@ -260,11 +266,6 @@ def build_flashcard_view(
                         ),
                     ], alignment=ft.MainAxisAlignment.CENTER, spacing=6)
                 ),
-                ft.Container(height=12),
-                ft.Container(
-                    content=ft.Text(def_minimal or def_simple, size=16, weight=ft.FontWeight.W_600, color=TEXT_GRAY, text_align=ft.TextAlign.CENTER),
-                    padding=pad(h=16),
-                ),
                 ft.Container(expand=True),
                 ft.Row([
                     ft.Text("⚡ CHẠM VÀO THẺ ĐỂ LẬT NGHĨA CHI TIẾT", size=11, weight=ft.FontWeight.W_800, color=TEXT_GRAY)
@@ -339,8 +340,11 @@ def build_flashcard_view(
                     ft.Container(width=8),
                     nb_button("Luyện nói (AI)", icon="🎙", on_click=lambda e: show_pronunciation_modal(card_container.page, word, ipa, on_speak), width=180),
                 ], alignment=ft.MainAxisAlignment.CENTER),
-                ft.Container(height=14),
-                ft.Text(f"Gợi ý: {def_minimal or def_simple}", size=14, color=TEXT_GRAY, italic=True, text_align=ft.TextAlign.CENTER),
+                ft.Container(
+                    content=ft.Text(f"Gợi ý: {def_vi_short}", size=14, color=TEXT_GRAY, italic=True, text_align=ft.TextAlign.CENTER),
+                    padding=pad(left=16, right=16, top=14),
+                    visible=bool(def_vi_short),
+                ),
                 ft.Container(height=14),
                 input_field,
                 ft.Container(height=6),
@@ -456,14 +460,19 @@ def build_flashcard_view(
             except Exception:
                 pass
 
-        # Tiếng Việt badge
-        def_vi_box = ft.Container(
-            content=ft.Text(f"Nghĩa VN: {def_vi}", size=13, weight=ft.FontWeight.W_800, color="#14532d"),
-            bgcolor=CLR_GREEN,
-            border=mk_border(1, TEXT_DARK),
-            padding=pad(h=12, v=6),
-            shadow=SHADOW_SM,
-        )
+        meanings = []
+        if def_vi_short:
+            meanings.append(ft.Container(
+                content=ft.Text(f"Nghĩa VN: {def_vi_short}", size=13, weight=ft.FontWeight.W_800, color="#14532d"),
+                bgcolor=CLR_GREEN,
+                border=mk_border(1, TEXT_DARK),
+                padding=pad(h=12, v=6),
+                shadow=SHADOW_SM,
+            ))
+        if def_vi_detail and def_vi_detail != def_vi_short:
+            meanings.append(ft.Text(def_vi_detail, size=13, color=TEXT_GRAY, italic=True))
+        if def_en_detail and def_en_detail not in short_en_definitions:
+            meanings.append(ft.Text(def_en_detail, size=13, color=TEXT_GRAY, italic=True))
 
         # Tone badge
         tone_badge = ft.Container(
@@ -512,19 +521,7 @@ def build_flashcard_view(
                 ], alignment=ft.MainAxisAlignment.START, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 ft.Container(height=8),
 
-                # Minimal & Simple Definition
-                ft.Row([
-                    ft.Container(
-                        content=ft.Text(f"Core: {def_minimal}", size=11, weight=ft.FontWeight.W_800, color="#1e3a8a"),
-                        bgcolor="#dbeafe",
-                        padding=pad(h=8, v=3),
-                        border=mk_border(1, "#3b82f6"),
-                    )
-                ]) if def_minimal else ft.Container(),
-                ft.Container(height=4),
-                ft.Text(def_simple, size=15, weight=ft.FontWeight.W_700, color="#1e1b4b"),
-                ft.Container(height=8),
-                ft.Row([def_vi_box]),
+                ft.Column(meanings, spacing=8),
                 ft.Container(height=16),
 
                 # Narrative Story Example

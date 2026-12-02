@@ -1,6 +1,7 @@
 """Shared review history and the per-lesson flashcard scheduling policies."""
 from bisect import bisect_right
 from contextlib import closing
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -15,7 +16,10 @@ QUICK_REVIEW_GAP = 5
 STABILITY_THRESHOLDS = (0.5, 1, 2, 4, 7, 14)
 _RATINGS = {"FORGOT": Rating.Again, "VAGUE": Rating.Hard, "RECALL": Rating.Good, "EASY": Rating.Easy}
 _QUICK_POINTS = {"FORGOT": -1, "VAGUE": 0, "RECALL": 1, "EASY": 1}
-_SCHEDULER = Scheduler(desired_retention=0.9, enable_fuzzing=False)
+_MASTERY_POINTS = {"FORGOT": -2, "VAGUE": 0.5, "RECALL": 1.5, "EASY": 2}
+_MASTERY_SPACING = timedelta(days=1)
+_TARGET_RETENTION = 0.9
+_SCHEDULER = Scheduler(desired_retention=_TARGET_RETENTION, enable_fuzzing=False)
 
 
 @dataclass(frozen=True)
@@ -26,16 +30,16 @@ class ReviewProgress:
     last_quick_id: int = 0
     last_quick_at: datetime | None = None
     needs_confirmation: bool = False
-    stability: float | None = None
+    mastery_score: float = 0
     fsrs_review_state: bool = False
 
-    def completed(self, mode, now):
+    def completed(self, mode):
         if mode == "fsrs":
-            return bool(self.fsrs_review_state and self.due and self.due > now)
+            return self.fsrs_review_state and self.mastery_score >= 6
         return self.score >= 6
 
     def challenge_score(self, mode):
-        return score_from_stability(self.stability) if mode == "fsrs" else self.score
+        return self.mastery_score if mode == "fsrs" else self.score
 
 
 def review_time(value=None):
@@ -59,6 +63,38 @@ def quick_score(score, rating):
 
 def score_from_stability(stability):
     return bisect_right(STABILITY_THRESHOLDS, stability or 0)
+
+
+def fsrs_mastery_score(card, history, now):
+    """Score demonstrated recall on a 0–6 scale using spacing and FSRS retrievability."""
+    points = 0.0
+    previous = last_recall = None
+    for event in history:
+        rated_at = review_time(event["reviewed_at"])
+        change = _MASTERY_POINTS[event["rating"]]
+        if change > 0:
+            spacing = min(1, max(0, (rated_at - previous) / _MASTERY_SPACING)) if previous else 1
+            change *= spacing
+            last_recall = rated_at
+        points = min(6, max(0, points + change))
+        previous = rated_at
+    if not points or last_recall is None:
+        return 0.0
+    # A lapse does not establish a new successful recall for the forgetting curve.
+    recall_card = copy(card)
+    recall_card.last_review = last_recall
+    retention = _SCHEDULER.get_card_retrievability(recall_card, current_datetime=now)
+    return points * min(1, retention / _TARGET_RETENTION)
+
+
+def _graded_history(conn, lesson_id):
+    history = {}
+    for event in conn.execute("""
+        SELECT vocab_id, reviewed_at, rating FROM FlashcardReviews
+        WHERE lesson_id = ? AND mode IN ('quick', 'fsrs') ORDER BY reviewed_at, id
+    """, (lesson_id,)):
+        history.setdefault(event["vocab_id"], []).append(event)
+    return history
 
 
 def _fsrs_review(card, rating, now):
@@ -112,35 +148,33 @@ def prepare_lesson_reviews(lesson_id, vocab_ids, mode, now=None):
         selected = set(vocab_ids)
         rows = [row for row in rows if row["vocab_id"] in selected]
         if mode == "quick":
-            for row in rows:
-                if row["fsrs_card"] and not _has_quick_progress(row):
-                    card = Card.from_json(row["fsrs_card"])
-                    if card.last_review is not None:
-                        _update_quick(conn, row["id"], score_from_stability(card.stability))
+            missing = [row for row in rows if row["fsrs_card"] and not _has_quick_progress(row)]
+            history = _graded_history(conn, lesson_id) if missing else {}
+            for row in missing:
+                card = Card.from_json(row["fsrs_card"])
+                if card.last_review is not None:
+                    mastery = fsrs_mastery_score(card, history.get(row["vocab_id"], ()), now)
+                    _update_quick(conn, row["id"], min(int(mastery), score_from_stability(card.stability)))
         else:
             missing = {row["vocab_id"]: row for row in rows if row["fsrs_card"] is None}
             if not missing:
                 return
-            history = {}
-            for event in conn.execute("""
-                SELECT vocab_id, reviewed_at, rating FROM FlashcardReviews
-                WHERE lesson_id = ? AND mode IN ('quick', 'fsrs') ORDER BY reviewed_at, id
-            """, (lesson_id,)):
-                if event["vocab_id"] in missing:
-                    history.setdefault(event["vocab_id"], []).append(event)
+            history = _graded_history(conn, lesson_id)
             for vid, row in missing.items():
                 card = _initial_fsrs_card(row, history.get(vid), now)
                 conn.execute("UPDATE Progress SET fsrs_card = ? WHERE id = ?", (card.to_json(), row["id"]))
 
 
-def load_lesson_reviews(lesson_id):
+def load_lesson_reviews(lesson_id, now=None):
     """Read progress and the most recent Học nhanh event for each card."""
+    now = review_time(now)
     with closing(get_connection()) as conn:
+        conn.execute("BEGIN")
         rows = conn.execute("""
             SELECT p.*, stats.seen, stats.graded_count, stats.last_quick_id, latest.reviewed_at AS last_quick_at
             FROM Progress p
             LEFT JOIN (
-                SELECT vocab_id, COUNT(*) AS seen,
+                SELECT vocab_id, COUNT(CASE WHEN mode != 'skip' THEN 1 END) AS seen,
                        COUNT(CASE WHEN mode IN ('quick', 'fsrs') THEN 1 END) AS graded_count,
                        MAX(CASE WHEN mode = 'quick' THEN id END) AS last_quick_id
                 FROM FlashcardReviews WHERE lesson_id = ? GROUP BY vocab_id
@@ -148,6 +182,7 @@ def load_lesson_reviews(lesson_id):
             LEFT JOIN FlashcardReviews latest ON latest.id = stats.last_quick_id
             WHERE p.lesson_id = ?
         """, (lesson_id, lesson_id)).fetchall()
+        history = _graded_history(conn, lesson_id) if any(row["fsrs_card"] for row in rows) else {}
     progress = {}
     for row in rows:
         card = Card.from_json(row["fsrs_card"]) if row["fsrs_card"] else None
@@ -158,7 +193,7 @@ def load_lesson_reviews(lesson_id):
             last_quick_id=row["last_quick_id"] or 0,
             last_quick_at=review_time(row["last_quick_at"]) if row["last_quick_at"] else None,
             needs_confirmation=bool(card and legacy),
-            stability=card.stability if card and not legacy else None,
+            mastery_score=fsrs_mastery_score(card, history.get(row["vocab_id"], ()), now) if card else 0,
             fsrs_review_state=bool(card and not legacy and card.state == State.Review),
         )
     return progress
@@ -176,6 +211,12 @@ def record_practice(lesson_id, vocab_id, attempt_id, rating, exercise):
     with closing(get_connection()) as conn, conn:
         conn.execute("INSERT OR IGNORE INTO Progress (lesson_id, vocab_id) VALUES (?, ?)", (lesson_id, vocab_id))
         return bool(_insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, "practice", review_time()))
+
+
+def record_skip(lesson_id, vocab_id, attempt_id, exercise):
+    """Record Bỏ qua without moving the due date, learning count, or grade."""
+    with closing(get_connection()) as conn, conn:
+        _insert_review(conn, lesson_id, vocab_id, attempt_id, "SKIP", exercise, "skip", review_time())
 
 
 def record_review(lesson_id, vocab_id, attempt_id, rating, exercise, mode, *, gap, now=None):

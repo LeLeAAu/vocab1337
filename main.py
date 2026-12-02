@@ -33,7 +33,7 @@ from database import (
 from flashcard_reviews import (
     QUICK_REVIEW_WAIT, REVIEW_MODES, ReviewProgress, load_lesson_reviews,
     prepare_lesson_reviews, quick_review_gap, quick_review_ready, quick_score,
-    record_practice, record_review, review_time,
+    record_practice, record_review, record_skip, review_time,
 )
 from ingestion import load_lesson_from_dict
 from components.flashcard import FLASHCARD_MODES, adaptive_flashcard_mode, build_flashcard_view
@@ -1037,17 +1037,19 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
                 vocab_ids = []
             vocab_count = len(vocab_ids)
 
-            reviews = load_lesson_reviews(les["id"])
-            mastered_in_lesson = sum(reviews.get(vid, ReviewProgress()).completed(review_mode, now) for vid in vocab_ids)
-            mastery_ratio = (mastered_in_lesson / vocab_count) if vocab_count > 0 else 0.0
+            reviews = load_lesson_reviews(les["id"], now)
+            cards = [reviews.get(vid, ReviewProgress()) for vid in vocab_ids]
+            if review_mode == "fsrs":
+                mastery_ratio = sum(card.mastery_score for card in cards) / (6 * vocab_count) if vocab_count else 0
+            else:
+                mastery_ratio = sum(card.completed(review_mode) for card in cards) / vocab_count if vocab_count else 0
             accent_color = lesson_mastery_color(mastery_ratio)
             review_label = REVIEW_MODES[review_mode]
             if review_mode == "fsrs":
                 due_today = sum(
-                    (due := reviews.get(vid, ReviewProgress()).due) is None or due.astimezone().date() <= today
-                    for vid in vocab_ids
+                    card.due is None or card.due.astimezone().date() <= today for card in cards
                 )
-                review_label += f" · Đến hạn hôm nay {due_today}"
+                review_label += f" · Đến hạn hôm nay {due_today} · Điểm nhớ {_format_mastery_score(6 * mastery_ratio)}/6"
 
             les_title = les.get("title") or "BÀI HỌC"
             les_story = les.get("story_context") or ""
@@ -3159,6 +3161,10 @@ def _format_review_due(due):
     return due.astimezone().strftime("%H:%M %d/%m/%Y")
 
 
+def _format_mastery_score(score):
+    return "6" if score >= 6 else f"{min(score, 5.99):.2f}".rstrip("0").rstrip(".")
+
+
 def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool = True,
                             practice: bool = False) -> ft.Control:
     """Ôn flashcard theo lịch đã chọn cho bài học."""
@@ -3218,7 +3224,7 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
         card_area,
     ], spacing=20, expand=True, scroll=ft.ScrollMode.AUTO)
 
-    def refresh(e=None):
+    def review_skipped(e=None):
         with lock:
             skipped.clear()
             show_next()
@@ -3232,17 +3238,18 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
             order[:] = original_order
             show_next()
 
-    def finish(title, message, check_again):
+    def finish(title, message, has_skipped=False):
         flip_ref.clear()
         page.data["audio_player"].stop()
         controls = [
             ft.Text(title, size=22, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             ft.Text(message, size=14, color=TEXT_GRAY),
         ]
-        if check_again:
-            controls.append(nb_button("Kiểm tra thẻ sẵn sàng", on_click=refresh))
+        if has_skipped:
+            controls.append(nb_button("Ôn các thẻ đã bỏ qua", on_click=review_skipped, bgcolor=CLR_YELLOW))
         if order:
-            controls.append(nb_button("Luyện lại" if practice else "Luyện không tính điểm", on_click=start_practice))
+            controls.append(nb_button("Luyện lại" if practice else "Luyện không tính điểm", on_click=start_practice,
+                                      bgcolor=BG_WHITE if has_skipped else CLR_YELLOW))
         controls.append(nb_button("Quay lại danh sách", on_click=exit_session))
         card_area.content = nb_card(ft.Column(controls, spacing=12), padding=32)
 
@@ -3250,11 +3257,11 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
         nonlocal current_attempt
         current_attempt = None
         now = review_time()
-        saved = load_lesson_reviews(lesson_id)
+        saved = load_lesson_reviews(lesson_id, now)
         cards = {vid: saved.get(vid, ReviewProgress()) for vid in order}
         mode_label.value = "Luyện không tính điểm" if practice else REVIEW_MODES[review_mode]
         next_due = None
-        completed = len(practiced) if practice else sum(card.completed(review_mode, now) for card in cards.values())
+        completed = len(practiced) if practice else sum(card.completed(review_mode) for card in cards.values())
         progress_bar.value = completed / len(order) if order else 0
         if practice:
             status.value = f"Đã luyện {completed}/{len(order)} từ"
@@ -3263,14 +3270,17 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
             today = now.astimezone().date()
             due_now = [vid for vid in order if cards[vid].due is None or cards[vid].due <= now]
             due_today = sum(c.due is None or c.due.astimezone().date() <= today for c in cards.values())
-            status.value = f"Hoàn thành {completed}/{len(order)} từ · Đến hạn hôm nay {due_today} · Có thể ôn ngay {len(due_now)}"
+            average = sum(card.mastery_score for card in cards.values()) / len(order) if order else 0
+            progress_bar.value = average / 6
+            status.value = (f"Điểm nhớ {_format_mastery_score(average)}/6 · Thành thạo {completed}/{len(order)} từ"
+                            f" · Đến hạn hôm nay {due_today} · Có thể ôn ngay {len(due_now)}")
             pending = [c.due for c in cards.values() if c.due is not None and c.due > now]
             next_due = min(pending) if pending else None
             if next_due:
                 status.value += f" · Lượt tiếp theo {_format_review_due(next_due)}"
             candidates = due_now
         else:
-            active = [vid for vid in order if not cards[vid].completed(review_mode, now)]
+            active = [vid for vid in order if not cards[vid].completed(review_mode)]
             status.value = f"Hoàn thành {completed}/{len(order)} từ"
             candidates = []
             waiting = []
@@ -3285,17 +3295,17 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
 
         queue = [vid for vid in candidates if vid not in skipped]
         if not order:
-            finish("Chưa có flashcard", "Bài học này chưa có từ vựng nào.", False)
+            finish("Chưa có flashcard", "Bài học này chưa có từ vựng nào.")
         elif not queue:
             if practice:
-                finish("Đã luyện hết flashcard", f"Đã ghi nhận {completed} lượt học.", False)
+                finish("Đã luyện hết flashcard", f"Đã ghi nhận {completed} lượt học.")
             elif candidates:
-                finish("Còn thẻ đã bỏ qua", f"Có {len(candidates)} thẻ có thể ôn ngay.", True)
+                finish("Còn thẻ đã bỏ qua", f"Có {len(candidates)} thẻ có thể ôn ngay.", has_skipped=True)
             elif next_due:
                 title = "Đã ôn hết thẻ sẵn sàng" if completed == len(order) else "Chờ lượt ôn tiếp theo"
-                finish(title, f"Lượt ôn tiếp theo {_format_review_due(next_due)}.", True)
+                finish(title, f"Lượt ôn tiếp theo {_format_review_due(next_due)}.")
             else:
-                finish("Hoàn thành phiên học", "Các từ trong phiên đã đạt 6 điểm.", False)
+                finish("Hoàn thành phiên học", "Các từ trong phiên đã đạt 6 điểm.")
         else:
             vid = queue[0]
             card = cards[vid]
@@ -3333,6 +3343,8 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
                     if current_attempt == attempt:
                         if practice and not graded:
                             save_rating("PRACTICE")
+                        elif not graded:
+                            record_skip(lesson_id, vid, attempt, exercise)
                         advance()
 
             def on_rate(rating):
@@ -3355,7 +3367,8 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
                 if card.needs_confirmation:
                     label = "Cần ôn xác nhận điểm cũ"
                 elif card.seen:
-                    label = f"Đến hạn {_format_review_due(card.due)} · Đã ôn {card.seen} lượt"
+                    label = (f"Điểm nhớ {_format_mastery_score(score)}/6 · Đến hạn {_format_review_due(card.due)}"
+                             f" · Đã ôn {card.seen} lượt")
                 else:
                     label = "Thẻ mới"
             card_area.content = build_flashcard_view(

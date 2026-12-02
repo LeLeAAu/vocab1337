@@ -682,9 +682,10 @@ def build_flashcard_view(
     card_container.content = make_front_active() if typing_card else make_front_beginner()
 
     def compact_button(label, on_click, bgcolor=BG_WHITE):
-        button = nb_button(label, on_click=on_click, bgcolor=bgcolor, text_size=11)
+        button = nb_button(label, on_click=on_click, bgcolor=bgcolor, text_size=12)
         button.content.tight = True
-        button.padding = pad(h=10, v=8)
+        button.height = 50
+        button.padding = pad(h=14, v=9)
         return button
 
     rating_buttons = [

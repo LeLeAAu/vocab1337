@@ -42,8 +42,8 @@ class LessonReviewTests(unittest.TestCase):
         return reviews.record_review(self.lesson_id, self.ids[index], attempt, rating, "meaning_text",
                                      mode, gap=2, now=now or self.now)
 
-    def progress(self, index=0):
-        return reviews.load_lesson_reviews(self.lesson_id)[self.ids[index]]
+    def progress(self, index=0, now=None):
+        return reviews.load_lesson_reviews(self.lesson_id, now or self.now)[self.ids[index]]
 
     def fsrs_card(self, index=0):
         row = next(row for row in database.get_progress_by_lesson(self.lesson_id) if row["vocab_id"] == self.ids[index])
@@ -110,11 +110,9 @@ class LessonReviewTests(unittest.TestCase):
         first = self.rate(0, "fsrs-easy", "EASY", "fsrs")
         self.assertGreater(first.due, self.now)
         self.assertIsNone(self.rate(0, "not-due", "EASY", "fsrs"))
-        card = self.fsrs_card()
         self.choose("quick")
         translated = self.progress().score
-        self.assertEqual(translated, reviews.score_from_stability(card.stability))
-        self.assertGreater(translated, 0)
+        self.assertEqual(translated, 2)
         self.choose("fsrs", first.due)
         self.assertIsNotNone(self.rate(0, "fsrs-again", "FORGOT", "fsrs", first.due))
         self.choose("quick", first.due)
@@ -160,7 +158,7 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().seen, 2)  # One old aggregate lượt plus this practice.
         self.assertEqual(session.controls[1].value, 1 / 3)
 
-    def test_fsrs_lapse_does_not_fill_completion_bar_and_success_turns_lesson_green(self):
+    def test_fsrs_progress_uses_score_and_drops_the_waiting_refresh(self):
         main.save_settings({"flashcard_review_mode": "fsrs"})
         self.choose("fsrs")
         self.rate(0, "forgot", "FORGOT", "fsrs")
@@ -169,26 +167,68 @@ class LessonReviewTests(unittest.TestCase):
         page = Mock(data={"audio_player": Mock()})
         with patch.object(main, "review_time", return_value=self.now):
             session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
-        self.assertEqual(session.controls[1].value, 2 / 3)
+        self.assertEqual(session.controls[1].value, 2 / 9)
+        self.assertTrue(any(isinstance(c, ft.Text) and "Thành thạo 0/3 từ" in (c.value or "") for c in walk(session)))
         self.assertTrue(any(isinstance(c, ft.Text) and c.value == "Chờ lượt ôn tiếp theo" for c in walk(session)))
-        retried = self.progress().due
-        self.rate(0, "recalled", "EASY", "fsrs", retried)
-        with patch.object(main, "review_time", return_value=retried):
+        self.assertTrue(any(isinstance(c, ft.Text) and c.value == "LUYỆN KHÔNG TÍNH ĐIỂM" for c in walk(session)))
+        self.assertFalse(any(isinstance(c, ft.Text) and c.value == "ÔN CÁC THẺ ĐÃ BỎ QUA" for c in walk(session)))
+
+    def test_multiple_spaced_recalls_turn_lesson_green_and_overdue_mastery_decays(self):
+        main.save_settings({"flashcard_review_mode": "fsrs"})
+        self.choose("fsrs")
+        for days in range(3):
+            rated_at = self.now + timedelta(days=days)
+            for index in range(3):
+                self.rate(index, f"easy-{days}-{index}", "EASY", now=rated_at)
+        self.assertEqual(self.progress(now=rated_at).mastery_score, 6)
+        self.assertTrue(self.progress(now=rated_at).completed("fsrs"))
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(main, "review_time", return_value=rated_at):
             lessons = main.build_lessons_screen(page, Mock(), Mock())
         self.assertTrue(any(isinstance(c, ft.Container) and c.bgcolor == lesson_mastery_color(1)
                             for c in walk(lessons)))
+        later = rated_at + timedelta(days=365)
+        before = self.progress(now=later)
+        self.assertLess(before.mastery_score, 6)
+        self.assertFalse(before.completed("fsrs"))
+        self.rate(0, "lapse", "FORGOT", "fsrs", later)
+        self.assertLess(self.progress(now=later).mastery_score, before.mastery_score)
+
+    def test_spaced_score_weights_mơ_hồ_nhớ_được_and_quá_dễ(self):
+        self.choose("fsrs")
+        self.rate(0, "hard", "VAGUE")
+        self.assertEqual(self.progress().mastery_score, 0.5)
+        shortly = self.now + timedelta(minutes=10)
+        self.rate(0, "quick-good", "RECALL", now=shortly)
+        self.assertAlmostEqual(self.progress(now=shortly).mastery_score, 0.5 + 1.5 * 10 / 1440)
+        next_day = shortly + timedelta(days=1)
+        self.rate(0, "easy", "EASY", now=next_day)
+        self.assertAlmostEqual(self.progress(now=next_day).mastery_score, 2.5 + 1.5 * 10 / 1440)
+
+    def test_skip_records_once_without_affecting_score_due_or_seen(self):
+        self.choose("fsrs")
+        self.rate(0, "fsrs-easy", "EASY", "fsrs")
+        before = self.progress()
+        for _ in range(2):
+            reviews.record_skip(self.lesson_id, self.ids[0], "omit", "recognition")
+        self.assertEqual(self.progress(), before)
+        with database.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews WHERE mode = 'skip'").fetchone()[0], 1)
 
     def test_rating_at_the_boundary_uses_the_documented_conversion_table(self):
         for score, stability in enumerate(reviews.STABILITY_THRESHOLDS, 1):
             self.assertEqual(reviews.score_from_stability(stability), score)
             self.assertEqual(reviews.score_from_stability(stability - 0.001), score - 1)
 
-    def test_enter_skips_ungraded_flashcard_and_does_not_write_history(self):
+    def test_enter_can_reopen_skipped_cards_without_awarding_points(self):
         page = Mock(data={"audio_player": Mock()})
         with patch.object(ft.Control, "update"):
-            main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
-            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Space")))
-            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            for _ in self.ids:
+                asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Space")))
+                asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            button(session, "ÔN CÁC THẺ ĐÃ BỎ QUA").on_click(None)
+            self.assertTrue(any(isinstance(c, ft.Text) and c.value == "alpha" for c in walk(session)))
         self.assertEqual(self.progress().score, 0)
         self.assertEqual(self.progress().seen, 0)
 

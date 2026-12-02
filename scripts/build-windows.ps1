@@ -27,7 +27,7 @@ try {
         throw "Flet desktop archive does not contain the expected client."
     }
 
-    & $Python -m PyInstaller --noconfirm --clean --onedir --windowed --name Vocab1337 `
+    & $Python -m PyInstaller --noconfirm --clean --onedir --console --hide-console hide-early --name Vocab1337 `
         --collect-all flet_desktop --copy-metadata flet `
         --collect-data faster_whisper `
         --add-data "build/flet-desktop/flet:flet-client" `

@@ -17,6 +17,8 @@ $Database = Join-Path $env:LOCALAPPDATA "Vocab1337/brain_archive.db"
 $Settings = Join-Path $env:LOCALAPPDATA "Vocab1337/settings.json"
 $InitialLog = Join-Path $Root "install.log"
 $UpdateLog = Join-Path $Root "update.log"
+$Stdout = Join-Path $Root "startup.stdout.log"
+$Stderr = Join-Path $Root "startup.stderr.log"
 $env:VOCAB1337_SMOKE_DB = $Database
 New-Item -Force -ItemType Directory $env:LOCALAPPDATA | Out-Null
 
@@ -26,8 +28,11 @@ try {
     if ($Initial.ExitCode -ne 0) { throw "First install failed: $($Initial.ExitCode)." }
 
     $Program = Join-Path $InstallDir "Vocab1337.exe"
-    $App = Start-Process $Program -WorkingDirectory $InstallDir -PassThru
-    Wait-For { Test-Path $Database } "the first desktop launch and database initialization"
+    $App = Start-Process $Program -WorkingDirectory $InstallDir -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr -PassThru
+    Wait-For {
+        if ($App.HasExited) { throw "Installed app exited during startup with code $($App.ExitCode)." }
+        Test-Path $Database
+    } "the first desktop launch and database initialization"
     $Mutex = [Threading.Mutex]::OpenExisting("Vocab1337.InstalledApp")
     $Mutex.Dispose()
 
@@ -63,8 +68,11 @@ with sqlite3.connect(os.environ["VOCAB1337_SMOKE_DB"]) as db:
 '@ | python -
     if ($LASTEXITCODE -ne 0) { throw "Saved learning data was lost." }
 } catch {
-    foreach ($Log in @($InitialLog, $UpdateLog, (Join-Path $env:LOCALAPPDATA "Vocab1337/logs/app.log"))) {
-        if (Test-Path $Log) { Get-Content $Log -Tail 60 }
+    foreach ($Log in @($InitialLog, $UpdateLog, $Stdout, $Stderr, (Join-Path $env:LOCALAPPDATA "Vocab1337/logs/app.log"))) {
+        if (Test-Path $Log) {
+            Write-Host $Log
+            Get-Content $Log -Tail 40
+        }
     }
     throw
 }

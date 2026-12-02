@@ -3,6 +3,13 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Packaging / Build artifacts
+packaging/
+build/
+dist/
+*.spec
+*.egg-info/
+
 # Caches and logs
 cache/
 logs/

@@ -15,7 +15,9 @@ import database
 import flashcard_reviews as reviews
 import ingestion
 import main
-from test_runtime_improvements import walk
+from components.flashcard import adaptive_flashcard_mode
+from components.theme import lesson_mastery_color
+from test_runtime_improvements import button, walk
 
 
 class LessonReviewTests(unittest.TestCase):
@@ -118,6 +120,64 @@ class LessonReviewTests(unittest.TestCase):
         self.choose("quick", first.due)
         self.assertEqual(self.progress().score, translated)
 
+    def test_adaptive_flashcards_use_score_and_handle_missing_meanings(self):
+        vocab = {"word": "pump", "definition_vi": "máy bơm"}
+        self.assertEqual([adaptive_flashcard_mode(score, vocab) for score in range(7)],
+                         ["review", "review", "meaning_text", "spelling", "spelling", "meaning_audio", "meaning_audio"])
+        self.assertEqual(adaptive_flashcard_mode(2, {"word": "unknown"}), "review")
+        self.assertEqual(adaptive_flashcard_mode(6, {"word": "unknown"}), "spelling")
+
+    def test_practice_counts_once_and_preserves_quick_and_fsrs_state(self):
+        self.choose("quick")
+        self.rate(0, "quick-first")
+        self.choose("fsrs")
+        before = database.get_progress_by_lesson(self.lesson_id)
+        self.assertTrue(reviews.record_practice(self.lesson_id, self.ids[0], "practice", "FORGOT", "recognition"))
+        self.assertFalse(reviews.record_practice(self.lesson_id, self.ids[0], "practice", "RECALL", "recognition"))
+        self.assertEqual(database.get_progress_by_lesson(self.lesson_id), before)
+        self.assertEqual(self.progress().seen, 2)
+
+    def test_first_practice_does_not_initialize_or_replay_into_fsrs(self):
+        self.assertTrue(reviews.record_practice(self.lesson_id, self.ids[0], "practice", "EASY", "recognition"))
+        self.assertIsNone(self.progress().due)
+        self.choose("fsrs")
+        self.assertEqual(self.progress().seen, 1)
+        self.assertIsNone(self.fsrs_card().last_review)
+        self.assertIsNone(self.fsrs_card().stability)
+        self.assertEqual(self.progress().due, self.now)
+
+    def test_completed_quick_lesson_can_start_an_unscored_round(self):
+        with database.get_connection() as conn:
+            conn.execute("UPDATE Progress SET score = 6, status = 'mastered' WHERE lesson_id = ?", (self.lesson_id,))
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(ft.Control, "update"):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            button(session, "LUYỆN KHÔNG TÍNH ĐIỂM").on_click(None)
+            self.assertTrue(any(isinstance(c, ft.Text) and c.value == "Đã luyện 0/3 từ" for c in walk(session)))
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Numpad 0")))
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+        self.assertEqual(self.progress().score, 6)
+        self.assertEqual(self.progress().seen, 2)  # One old aggregate lượt plus this practice.
+        self.assertEqual(session.controls[1].value, 1 / 3)
+
+    def test_fsrs_lapse_does_not_fill_completion_bar_and_success_turns_lesson_green(self):
+        main.save_settings({"flashcard_review_mode": "fsrs"})
+        self.choose("fsrs")
+        self.rate(0, "forgot", "FORGOT", "fsrs")
+        self.rate(1, "second", "EASY", "fsrs")
+        self.rate(2, "third", "EASY", "fsrs")
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(main, "review_time", return_value=self.now):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+        self.assertEqual(session.controls[1].value, 2 / 3)
+        self.assertTrue(any(isinstance(c, ft.Text) and c.value == "Chờ lượt ôn tiếp theo" for c in walk(session)))
+        retried = self.progress().due
+        self.rate(0, "recalled", "EASY", "fsrs", retried)
+        with patch.object(main, "review_time", return_value=retried):
+            lessons = main.build_lessons_screen(page, Mock(), Mock())
+        self.assertTrue(any(isinstance(c, ft.Container) and c.bgcolor == lesson_mastery_color(1)
+                            for c in walk(lessons)))
+
     def test_rating_at_the_boundary_uses_the_documented_conversion_table(self):
         for score, stability in enumerate(reviews.STABILITY_THRESHOLDS, 1):
             self.assertEqual(reviews.score_from_stability(stability), score)
@@ -167,8 +227,10 @@ class LessonReviewTests(unittest.TestCase):
 
     def test_correcting_a_wrong_answer_does_not_earn_a_second_grade(self):
         page = Mock(data={"audio_player": Mock()})
+        with database.get_connection() as conn:
+            conn.execute("UPDATE Progress SET score = 2 WHERE vocab_id = ?", (self.ids[0],))
         with patch.object(ft.Control, "update"):
-            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False, study_mode="meaning_text")
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
             card_container = session.controls[2].content.controls[0]
             answer = next(control for control in card_container.content.controls if isinstance(control, ft.TextField))
             answer.value = "sai"
@@ -176,7 +238,7 @@ class LessonReviewTests(unittest.TestCase):
             answer.value = "từ"
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
-        self.assertEqual(self.progress().score, 0)
+        self.assertEqual(self.progress().score, 1)
         self.assertEqual(self.progress().seen, 1)
         with database.get_connection() as conn:
             self.assertEqual(conn.execute("SELECT rating FROM FlashcardReviews").fetchone()[0], "FORGOT")

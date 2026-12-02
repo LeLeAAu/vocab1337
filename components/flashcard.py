@@ -29,14 +29,20 @@ nb_button = themed_button
 FLASHCARD_MODES = {
     "review": "Ôn từ và lật thẻ",
     "meaning_text": "Nhìn từ → nhập nghĩa",
+    "spelling": "Nghe từ → nhập từ tiếng Anh",
     "meaning_audio": "Nghe từ → nhập nghĩa",
 }
 
 
-def flashcard_mode_picker():
-    return ft.RadioGroup(value="review", content=ft.Column([
-        ft.Radio(value=key, label=label) for key, label in FLASHCARD_MODES.items()
-    ], spacing=0))
+def adaptive_flashcard_mode(score, vocab):
+    has_meaning = any(str(vocab.get(field) or "").strip() for field in ("definition_vi_simple", "definition_vi"))
+    if score >= 5 and has_meaning:
+        return "meaning_audio"
+    if score >= 3:
+        return "spelling"
+    if score >= 2 and has_meaning:
+        return "meaning_text"
+    return "review"
 
 
 def _normalize_meaning(text):
@@ -195,6 +201,7 @@ def build_flashcard_view(
     hotkeys: dict = None,
     on_first_answer: callable = None,
     progress_label: str | None = None,
+    next_label: str = "Bỏ qua",
 ) -> ft.Control:
     """
     Tạo Control hiển thị thẻ Flashcard Neubrutalism hoàn chỉnh với đầy đủ các tầng ngữ nghĩa.
@@ -219,8 +226,8 @@ def build_flashcard_view(
     def_vi_detail = str(vocab.get("definition_vi") or "").strip()
     def_vi_short = str(vocab.get("definition_vi_simple") or "").strip() or def_vi_detail
     hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
-    practice_meaning = study_mode != "review"
-    typing_card = practice_meaning or score >= 3
+    practice_meaning = study_mode in ("meaning_text", "meaning_audio")
+    typing_card = practice_meaning or study_mode == "spelling" or score >= 3
     meanings_to_match = _accepted_meanings(str(vocab.get("definition_vi_simple") or ""), def_vi_detail) if practice_meaning else set()
     ex_en = str(vocab.get("example_en") or "")
     ex_vi = str(vocab.get("example_vi") or "")
@@ -266,7 +273,6 @@ def build_flashcard_view(
         shadow=SHADOW_MD,
         padding=24,
         height=450,
-        expand=True,
     )
 
     action_bar = ft.Container(visible=False)
@@ -623,7 +629,6 @@ def build_flashcard_view(
                 ], alignment=ft.MainAxisAlignment.START)
             ],
             spacing=0,
-            scroll=ft.ScrollMode.AUTO,
         )
 
     # ── LOGIC TIẾP THEO & ĐÁNH GIÁ ──────────────────────────────────────────
@@ -639,11 +644,13 @@ def build_flashcard_view(
     def flip_action():
         state["flipped"] = not state["flipped"]
         state["input_focused"] = False
+        card_container.height = None if state["flipped"] else 450
         if state["flipped"]:
             card_container.content = make_back()
             action_bar.visible = True
-            action_buttons_row.visible = bool(on_rate and state["saved_review"] is None)
-            next_btn.content.controls[-1].value = "THẺ TIẾP THEO" if state["saved_review"] else "BỎ QUA"
+            for button in rating_buttons:
+                button.visible = bool(on_rate and state["saved_review"] is None)
+            next_btn.content.controls[-1].value = "THẺ TIẾP THEO" if state["saved_review"] else next_label.upper()
             # Tự đọc lần đầu khi lật sang mặt sau (bất kể score)
             if not state["flip_auto_spoken"]:
                 state["flip_auto_spoken"] = True
@@ -674,21 +681,26 @@ def build_flashcard_view(
     card_container.on_click = on_card_click
     card_container.content = make_front_active() if typing_card else make_front_beginner()
 
-    # ── ACTION BUTTONS (4 nút đánh giá SRS Neubrutalism) ──────────────────────
-    action_buttons_row = ft.Row(
-        [
-            nb_button("Quên hẳn", icon="💀", bgcolor=CLR_RED, on_click=lambda e: rate("FORGOT")),
-            nb_button("Mơ hồ", icon="☁️", bgcolor=CLR_YELLOW, on_click=lambda e: rate("VAGUE")),
-            nb_button("Nhớ được", icon="✓", bgcolor=CLR_BLUE, on_click=lambda e: rate("RECALL")),
-            nb_button("Quá dễ", icon="⚡", bgcolor=CLR_GREEN, on_click=lambda e: rate("EASY")),
-        ],
+    def compact_button(label, on_click, bgcolor=BG_WHITE):
+        button = nb_button(label, on_click=on_click, bgcolor=bgcolor, text_size=11)
+        button.content.tight = True
+        button.padding = pad(h=10, v=8)
+        return button
+
+    rating_buttons = [
+        compact_button("Quên hẳn", lambda e: rate("FORGOT"), CLR_RED),
+        compact_button("Mơ hồ", lambda e: rate("VAGUE"), CLR_YELLOW),
+        compact_button("Nhớ được", lambda e: rate("RECALL"), CLR_BLUE),
+        compact_button("Quá dễ", lambda e: rate("EASY"), CLR_GREEN),
+    ]
+    next_btn = compact_button(next_label, lambda e: handle_next())
+    next_btn.visible = on_next is not None
+    action_bar.content = ft.Row(
+        [*rating_buttons, next_btn],
         spacing=8,
         alignment=ft.MainAxisAlignment.CENTER,
-        wrap=True,
+        scroll=ft.ScrollMode.AUTO,
     )
-    next_btn = nb_button("Bỏ qua", on_click=lambda e: handle_next())
-    next_btn.visible = on_next is not None
-    action_bar.content = ft.Column([action_buttons_row, next_btn], horizontal_alignment=ft.CrossAxisAlignment.CENTER)
 
     kbd_hint = ft.Text(size=11, color=TEXT_GRAY, text_align=ft.TextAlign.CENTER)
 
@@ -727,7 +739,7 @@ def build_flashcard_view(
 
     update_kbd_hint()
 
-    if study_mode == "meaning_audio" or (study_mode == "review" and score < auto_speak_threshold):
+    if study_mode in ("meaning_audio", "spelling") or (study_mode == "review" and score < auto_speak_threshold):
         _speak(word)
 
     return ft.Column(

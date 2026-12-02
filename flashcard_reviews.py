@@ -26,6 +26,16 @@ class ReviewProgress:
     last_quick_id: int = 0
     last_quick_at: datetime | None = None
     needs_confirmation: bool = False
+    stability: float | None = None
+    fsrs_review_state: bool = False
+
+    def completed(self, mode, now):
+        if mode == "fsrs":
+            return bool(self.fsrs_review_state and self.due and self.due > now)
+        return self.score >= 6
+
+    def challenge_score(self, mode):
+        return score_from_stability(self.stability) if mode == "fsrs" else self.score
 
 
 def review_time(value=None):
@@ -114,7 +124,7 @@ def prepare_lesson_reviews(lesson_id, vocab_ids, mode, now=None):
             history = {}
             for event in conn.execute("""
                 SELECT vocab_id, reviewed_at, rating FROM FlashcardReviews
-                WHERE lesson_id = ? ORDER BY reviewed_at, id
+                WHERE lesson_id = ? AND mode IN ('quick', 'fsrs') ORDER BY reviewed_at, id
             """, (lesson_id,)):
                 if event["vocab_id"] in missing:
                     history.setdefault(event["vocab_id"], []).append(event)
@@ -127,25 +137,45 @@ def load_lesson_reviews(lesson_id):
     """Read progress and the most recent Học nhanh event for each card."""
     with closing(get_connection()) as conn:
         rows = conn.execute("""
-            SELECT p.*, stats.seen, stats.last_quick_id, latest.reviewed_at AS last_quick_at
+            SELECT p.*, stats.seen, stats.graded_count, stats.last_quick_id, latest.reviewed_at AS last_quick_at
             FROM Progress p
             LEFT JOIN (
-                SELECT vocab_id, COUNT(*) AS seen, MAX(CASE WHEN mode = 'quick' THEN id END) AS last_quick_id
+                SELECT vocab_id, COUNT(*) AS seen,
+                       COUNT(CASE WHEN mode IN ('quick', 'fsrs') THEN 1 END) AS graded_count,
+                       MAX(CASE WHEN mode = 'quick' THEN id END) AS last_quick_id
                 FROM FlashcardReviews WHERE lesson_id = ? GROUP BY vocab_id
             ) stats ON stats.vocab_id = p.vocab_id
             LEFT JOIN FlashcardReviews latest ON latest.id = stats.last_quick_id
             WHERE p.lesson_id = ?
         """, (lesson_id, lesson_id)).fetchall()
-    return {
-        row["vocab_id"]: ReviewProgress(
-            score=row["score"] or 0, seen=row["seen"] or int(bool(row["last_reviewed"] or row["score"])),
-            due=Card.from_json(row["fsrs_card"]).due if row["fsrs_card"] else None,
+    progress = {}
+    for row in rows:
+        card = Card.from_json(row["fsrs_card"]) if row["fsrs_card"] else None
+        legacy = not row["graded_count"] and _has_quick_progress(row)
+        progress[row["vocab_id"]] = ReviewProgress(
+            score=row["score"] or 0, seen=(row["seen"] or 0) + int(bool(legacy)),
+            due=card.due if card else None,
             last_quick_id=row["last_quick_id"] or 0,
             last_quick_at=review_time(row["last_quick_at"]) if row["last_quick_at"] else None,
-            needs_confirmation=bool(row["fsrs_card"] and row["seen"] is None and _has_quick_progress(row)),
+            needs_confirmation=bool(card and legacy),
+            stability=card.stability if card and not legacy else None,
+            fsrs_review_state=bool(card and not legacy and card.state == State.Review),
         )
-        for row in rows
-    }
+    return progress
+
+
+def _insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, mode, now):
+    return conn.execute("""
+        INSERT INTO FlashcardReviews (attempt_id, lesson_id, vocab_id, reviewed_at, rating, exercise, mode)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING
+    """, (attempt_id, lesson_id, vocab_id, now.isoformat(), rating, exercise, mode)).rowcount
+
+
+def record_practice(lesson_id, vocab_id, attempt_id, rating, exercise):
+    """Count an unscored attempt without updating either review policy."""
+    with closing(get_connection()) as conn, conn:
+        conn.execute("INSERT OR IGNORE INTO Progress (lesson_id, vocab_id) VALUES (?, ?)", (lesson_id, vocab_id))
+        return bool(_insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, "practice", review_time()))
 
 
 def record_review(lesson_id, vocab_id, attempt_id, rating, exercise, mode, *, gap, now=None):
@@ -172,11 +202,7 @@ def record_review(lesson_id, vocab_id, attempt_id, rating, exercise, mode, *, ga
                     return None
         elif mode != "fsrs" or card is None or card.due > now:
             return None
-        inserted = conn.execute("""
-            INSERT INTO FlashcardReviews (attempt_id, lesson_id, vocab_id, reviewed_at, rating, exercise, mode)
-            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING
-        """, (attempt_id, lesson_id, vocab_id, now.isoformat(), rating, exercise, mode)).rowcount
-        if not inserted:
+        if not _insert_review(conn, lesson_id, vocab_id, attempt_id, rating, exercise, mode, now):
             return None
         score = row["score"] or 0
         if mode == "quick":

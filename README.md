@@ -64,6 +64,8 @@ Mở `settings.json` và điền cấu hình của bạn:
 
 ## 📂 Cấu trúc dự án
 
+Ở màn hình **Bài học → Flashcard**, chọn **Học nhanh** để tăng điểm từ 0 đến 6 hoặc **Nhớ lâu** để ôn theo ngày đến hạn bằng FSRS. Mỗi bài nhớ chế độ đã chọn và giữ tiến độ của cả hai chế độ. [Cách tính điểm và chuyển đổi](docs/flashcard-review.md)
+
 Khi tạo bài học AI bị lỗi, bạn có thể chọn **Thử lại bước bị lỗi** để giữ các phần đã hoàn thành hoặc **Làm lại từ đầu** theo nội dung hiện tại. Tiến trình được giữ khi còn ở màn hình tạo bài học. Xem [hướng dẫn và phạm vi khôi phục](docs/pipeline-retry.md).
 
 ```text

@@ -2,6 +2,9 @@
 flet==0.85.3
 flet-audio==0.85.3
 
+# Spaced repetition
+fsrs==6.3.4
+
 # Text-to-Speech (Microsoft Azure Neural Voices)
 edge-tts>=7.0.0
 

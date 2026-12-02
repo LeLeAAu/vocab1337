@@ -75,6 +75,7 @@ def init_db() -> None:
             questions_json  TEXT,   -- JSON array of question objects
             flashcards_json TEXT,   -- JSON array of flashcard objects
             thumbnail       TEXT,   -- đường dẫn file ảnh đại diện (tuỳ chọn)
+            review_mode     TEXT    NOT NULL DEFAULT 'quick',
             created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -89,10 +90,25 @@ def init_db() -> None:
             reinforce_count INTEGER DEFAULT 0,
             last_reviewed   DATETIME,
             last_decay_date TEXT,
+            quick_initialized INTEGER NOT NULL DEFAULT 0,
+            fsrs_card       TEXT,
             UNIQUE (lesson_id, vocab_id),
             FOREIGN KEY (lesson_id) REFERENCES Lessons(id) ON DELETE CASCADE,
             FOREIGN KEY (vocab_id)  REFERENCES Vocab(id)   ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS FlashcardReviews (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id  TEXT NOT NULL UNIQUE,
+            lesson_id   INTEGER NOT NULL,
+            vocab_id    INTEGER NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            rating      TEXT NOT NULL,
+            exercise    TEXT NOT NULL,
+            mode        TEXT NOT NULL,
+            FOREIGN KEY (lesson_id, vocab_id) REFERENCES Progress(lesson_id, vocab_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS flashcard_reviews_lesson_vocab ON FlashcardReviews(lesson_id, vocab_id, id);
     """)
     conn.commit()
 
@@ -124,6 +140,7 @@ def init_db() -> None:
     new_lesson_cols = [
         ("story_state", "TEXT"),
         ("thumbnail", "TEXT"),
+        ("review_mode", "TEXT NOT NULL DEFAULT 'quick'"),
     ]
     for col_name, col_type in new_lesson_cols:
         try:
@@ -142,6 +159,8 @@ def init_db() -> None:
         ("last_decay_date", "TEXT"),
         ("base_score", "REAL DEFAULT 6.0"),
         ("reinforce_count", "INTEGER DEFAULT 0"),
+        ("quick_initialized", "INTEGER NOT NULL DEFAULT 0"),
+        ("fsrs_card", "TEXT"),
     ]
     for col_name, col_type in new_progress_cols:
         try:
@@ -256,7 +275,7 @@ def get_all_lessons() -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, title, story_context, created_at, thumbnail FROM Lessons ORDER BY created_at DESC"
+            "SELECT id, title, story_context, created_at, thumbnail, review_mode FROM Lessons ORDER BY created_at DESC"
         ).fetchall()
         return [dict(r) for r in rows]
     finally:

@@ -10,6 +10,7 @@ import json
 from copy import deepcopy
 import random
 import threading
+from uuid import uuid4
 import flet as ft
 from pathlib import Path
 
@@ -24,11 +25,16 @@ logger = get_logger("main")
 from database import (
     init_db, get_all_lessons, get_lesson_by_id, get_vocab_by_id,
     get_all_vocab, get_random_vocab, get_total_vocab_count,
-    get_total_lesson_count, get_mastered_count, upsert_progress,
+    get_total_lesson_count, get_mastered_count,
     get_progress_by_lesson,
     update_lesson, update_vocab, delete_lesson, upsert_vocab,
     export_lesson_to_file, export_lesson_to_dict,
-    get_all_vocab_with_stats, apply_daily_score_decay,
+    get_all_vocab_with_stats,
+)
+from flashcard_reviews import (
+    QUICK_REVIEW_WAIT, REVIEW_MODES, ReviewProgress, load_lesson_reviews,
+    prepare_lesson_reviews, quick_review_gap, quick_review_ready, quick_score,
+    record_review, review_time,
 )
 from ingestion import load_lesson_from_dict
 from components.flashcard import FLASHCARD_MODES, build_flashcard_view, flashcard_mode_picker
@@ -138,7 +144,7 @@ def speak_text(page: ft.Page, text: str, voice: str = None, *, card=None):
     page.data["audio_player"].speak(text, voice=act_voice, rate=rate, on_error=on_err, card=card)
 
 
-def flashcard_speaker(page: ft.Page, vocab_list: list[dict], queue: list[int]):
+def flashcard_speaker(page: ft.Page, vocab_list: list[dict] | dict[int, dict], queue: list[int]):
     settings = load_settings()
     card = page.data["audio_player"].begin_card(
         [vocab_list[i]["word"] for i in queue[1:3]],
@@ -836,10 +842,15 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
 
     def show_flashcard_mode_dialog(lesson_id: int):
         mode = flashcard_mode_picker()
+        lesson = get_lesson_by_id(lesson_id) or {}
+        scheduler = ft.RadioGroup(value=lesson.get("review_mode") or "quick", content=ft.Column([
+            ft.Radio(value=key, label=label) for key, label in REVIEW_MODES.items()
+        ], spacing=0))
 
         def close_and_navigate(shuffle: bool):
             safe_close_dialog(page, dlg)
-            on_start_session("flashcard", lesson_id, shuffle=shuffle, study_mode=mode.value or "review")
+            on_start_session("flashcard", lesson_id, shuffle=shuffle, study_mode=mode.value or "review",
+                             review_mode=scheduler.value or "quick")
 
         def on_shuffled(e):
             close_and_navigate(shuffle=True)
@@ -851,6 +862,10 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
             modal=True,
             title=ft.Text("CHỌN CHẾ ĐỘ FLASHCARD", size=16, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             content=ft.Column([
+                ft.Text("Lịch ôn của bài", size=13, weight=ft.FontWeight.W_700, color=TEXT_DARK),
+                scheduler,
+                ft.Container(height=8),
+                ft.Text("Dạng flashcard", size=13, weight=ft.FontWeight.W_700, color=TEXT_DARK),
                 mode,
                 ft.Container(height=8),
                 ft.Text("Bạn muốn học Flashcard theo thứ tự nào?", size=13, color=TEXT_GRAY),
@@ -1029,6 +1044,16 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
             )
             mastery_ratio = (mastered_in_lesson / vocab_count) if vocab_count > 0 else 0.0
             accent_color = lesson_mastery_color(mastery_ratio)
+            mode = les.get("review_mode") or "quick"
+            review_label = REVIEW_MODES[mode]
+            if mode == "fsrs":
+                today = review_time().astimezone().date()
+                reviews = load_lesson_reviews(les["id"])
+                due_today = sum(
+                    (due := reviews.get(vid, ReviewProgress()).due) is None or due.astimezone().date() <= today
+                    for vid in vocab_ids
+                )
+                review_label += f" · Đến hạn hôm nay {due_today}"
 
             les_title = les.get("title") or "BÀI HỌC"
             les_story = les.get("story_context") or ""
@@ -1036,6 +1061,7 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
                 ft.Column([
                     ft.Text(les_title.upper(), size=18, weight=ft.FontWeight.W_900, color=TEXT_DARK),
                     ft.Text(f"Số từ vựng: {vocab_count} từ  |  Tạo ngày: {str(les.get('created_at', ''))[:10]}", size=12, color=TEXT_GRAY, weight=ft.FontWeight.W_600),
+                    ft.Text(review_label, size=12, color=TEXT_GRAY),
                     ft.Container(height=6),
                     ft.Text(les_story[:120] + "..." if len(les_story) > 120 else les_story, size=13, color=TEXT_GRAY, italic=True),
                 ], expand=True, spacing=2),
@@ -3111,185 +3137,192 @@ def bind_flashcard_keyboard(page: ft.Page, card_actions: dict):
     page.on_keyboard_event = on_keyboard
 
 
+def _format_review_due(due):
+    return due.astimezone().strftime("%H:%M %d/%m/%Y")
+
+
 def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool = True,
-                            study_mode: str = "review") -> ft.Control:
-    """Màn hình chạy phiên học Flashcard của 1 bài học."""
+                            study_mode: str = "review", review_mode: str | None = None) -> ft.Control:
+    """Ôn flashcard theo lịch đã chọn cho bài học."""
     lesson = get_lesson_by_id(lesson_id)
+    if not lesson:
+        return ft.Text("Không tìm thấy bài học.", color=TEXT_GRAY)
+    review_mode = review_mode or lesson.get("review_mode") or "quick"
+    fsrs_mode = review_mode == "fsrs"
     hotkeys = load_hotkeys(load_settings())
     try:
-        vocab_ids = json.loads(lesson.get("vocab_ids") or "[]") if lesson else []
-    except Exception:
+        vocab_ids = list(dict.fromkeys(int(vid) for vid in json.loads(lesson.get("vocab_ids") or "[]")))
+    except (TypeError, ValueError):
         vocab_ids = []
-    
-    # Load toàn bộ vocab tương ứng
-    vocab_list = []
+
+    vocab = {}
     for vid in vocab_ids:
-        v = get_vocab_by_id(vid)
-        if v and (study_mode == "review" or (v.get("definition_vi_simple") or "").strip()
-                  or (v.get("definition_vi") or "").strip()):
-            vocab_list.append(dict(v))
-
-    # Đảo ngẫu nhiên thứ tự từ nếu shuffle=True
+        word = get_vocab_by_id(vid)
+        if word and (study_mode == "review" or (word.get("definition_vi_simple") or "").strip()
+                     or (word.get("definition_vi") or "").strip()):
+            vocab[vid] = word
+    order = list(vocab)
     if shuffle:
-        random.shuffle(vocab_list)
-
-    # Tải tiến độ hiện tại từ SQLite (nếu có)
-    progress_rows = get_progress_by_lesson(lesson_id)
-    progress_map = {p["vocab_id"]: p for p in progress_rows}
-
-    init_scores = []
-    init_seens = []
-    init_mastered = []
-    for v in vocab_list:
-        p = progress_map.get(v.get("id"))
-        if p:
-            sc = p.get("score", 0) or 0
-            init_scores.append(sc)
-            init_seens.append(1 if sc > 0 else 0)
-            init_mastered.append(p.get("status") == "mastered" or sc >= 6)
-        else:
-            init_scores.append(0)
-            init_seens.append(0)
-            init_mastered.append(False)
-
-    active_queue = [i for i in range(len(vocab_list)) if not init_mastered[i]]
-    if not active_queue and vocab_list:
-        active_queue = list(range(len(vocab_list)))
-        init_mastered = [False] * len(vocab_list)
-
-    state = {
-        "queue": active_queue,
-        "current_ptr": 0,
-        "scores": init_scores,
-        "seens": init_seens,
-        "mastered": init_mastered,
-    }
-
-    # Dict dùng để truyền flip_action ra ngoài từ build_flashcard_view
+        random.shuffle(order)
+    gap = quick_review_gap(len(order))
+    prepare_lesson_reviews(lesson_id, order, review_mode)
     flip_ref = {}
+    lock = threading.Lock()
+    skipped = set()
+    current_attempt = None
 
-    session_view = ft.Column(spacing=20, expand=True)
-
-    # 1. Header & Tiến độ
-    les_t = (lesson.get("title") if lesson else None) or "FLASHCARD"
-    title_lbl = ft.Text(les_t.upper(), size=18, weight=ft.FontWeight.W_900, color=TEXT_DARK)
-    progress_bar = ft.ProgressBar(value=0, color="#166534", bgcolor="#e5e7eb", height=8)
-    
-    def _exit_session():
+    def exit_session(e=None):
+        nonlocal current_attempt
+        with lock:
+            current_attempt = None
+            flip_ref.clear()
         page.on_keyboard_event = None
         on_exit()
 
-    # Nút thoát session
-    exit_btn = nb_button("Thoát phiên học", on_click=lambda e: _exit_session())
-
-    header_row = ft.Row([
-        ft.Column([title_lbl, ft.Text(FLASHCARD_MODES[study_mode], size=12, color=TEXT_GRAY)], spacing=2),
-        ft.Container(expand=True),
-        exit_btn
-    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
-
-    session_view.controls.append(header_row)
-    session_view.controls.append(progress_bar)
-
-    # Nơi chứa view thẻ học
+    status = ft.Text(size=13, color=TEXT_GRAY)
+    progress_bar = ft.ProgressBar(value=0, color="#166534", bgcolor="#e5e7eb", height=8)
     card_area = ft.Container()
-    session_view.controls.append(card_area)
+    session = ft.Column([
+        ft.Row([
+            ft.Column([
+                ft.Text((lesson.get("title") or "Flashcard").upper(), size=18,
+                        weight=ft.FontWeight.W_900, color=TEXT_DARK),
+                ft.Text(f"{REVIEW_MODES[review_mode]} · {FLASHCARD_MODES[study_mode]}", size=12, color=TEXT_GRAY),
+                status,
+            ], spacing=3, expand=True),
+            nb_button("Thoát phiên học", on_click=exit_session),
+        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        progress_bar,
+        card_area,
+    ], spacing=20, expand=True)
 
-    def update_progress(first_load=False):
-        mastered_count = sum(1 for m in state["mastered"] if m)
-        total = len(vocab_list)
-        if total > 0:
-            progress_bar.value = mastered_count / total
-        else:
-            progress_bar.value = 1.0
-        if not first_load:
-            progress_bar.update()
-
-    def show_next(first_load=False):
-        # Lọc các chỉ mục chưa mastered khỏi queue
-        state["queue"] = [i for i in state["queue"] if not state["mastered"][i]]
-        
-        if not state["queue"]:
-            # Hoàn thành phiên học!
-            flip_ref.clear()
-            page.data["audio_player"].stop()
-            show_finish_screen(first_load=first_load)
-            return
-
-        # Lấy chỉ mục tiếp theo từ đầu hàng đợi (queue)
-        curr_idx = state["queue"][0]
-        state["current_ptr"] = curr_idx
-        
-        # Gọi rate callback
-        def on_rate_callback(rating: str):
-            rate_rates = {"FORGOT": -1, "VAGUE": 0, "RECALL": 1, "EASY": 2}
-            pts = rate_rates.get(rating, 0)
-            
-            # Cập nhật điểm & seens
-            state["seens"][curr_idx] += 1
-            state["scores"][curr_idx] = max(0.0, round(float(state["scores"][curr_idx]) + pts, 2))
-            
-            # Master threshold = 6
-            if state["scores"][curr_idx] >= 6:
-                state["mastered"][curr_idx] = True
-                # Lưu vào SQLite
-                upsert_progress(lesson_id, vocab_list[curr_idx]["id"], "mastered", state["scores"][curr_idx])
-            else:
-                # Cập nhật SQLite đang học
-                upsert_progress(lesson_id, vocab_list[curr_idx]["id"], "learning", state["scores"][curr_idx])
-
-            update_progress()
-            
-            # Đẩy từ vừa học xuống cuối hàng đợi học nếu chưa thuộc
-            if curr_idx in state["queue"]:
-                state["queue"].remove(curr_idx)
-            if not state["mastered"][curr_idx]:
-                state["queue"].append(curr_idx)
-                
-            # Reload
+    def refresh(e=None):
+        with lock:
+            skipped.clear()
             show_next()
 
-        def on_next_card():
-            on_rate_callback("EASY")
+    def finish(title, message, check_again):
+        flip_ref.clear()
+        page.data["audio_player"].stop()
+        controls = [
+            ft.Text(title, size=22, weight=ft.FontWeight.W_900, color=TEXT_DARK),
+            ft.Text(message, size=14, color=TEXT_GRAY),
+        ]
+        if check_again:
+            controls.append(nb_button("Kiểm tra lại", on_click=refresh))
+        controls.append(nb_button("Quay lại danh sách", on_click=exit_session))
+        card_area.content = nb_card(ft.Column(controls, spacing=12), padding=32)
 
-        card_area.content = build_flashcard_view(
-            vocab=vocab_list[curr_idx],
-            score=state["scores"][curr_idx],
-            seen=state["seens"][curr_idx],
-            on_rate=on_rate_callback,
-            on_speak=flashcard_speaker(page, vocab_list, state["queue"]),
-            on_next=on_next_card,
-            flip_ref=flip_ref,
-            study_mode=study_mode,
-            hotkeys=hotkeys,
-        )
-        if not first_load:
-            card_area.update()
+    def show_next(first_load=False):
+        nonlocal current_attempt
+        current_attempt = None
+        now = review_time()
+        saved = load_lesson_reviews(lesson_id)
+        cards = {vid: saved.get(vid, ReviewProgress()) for vid in order}
+        next_due = None
+        if fsrs_mode:
+            today = now.astimezone().date()
+            due_now = [vid for vid in order if cards[vid].due is None or cards[vid].due <= now]
+            due_today = sum(c.due is None or c.due.astimezone().date() <= today for c in cards.values())
+            status.value = f"Đến hạn hôm nay {due_today} · Có thể ôn ngay {len(due_now)}"
+            progress_bar.value = (len(order) - len(due_now)) / len(order) if order else 0
+            pending = [c.due for c in cards.values() if c.due is not None and c.due > now]
+            next_due = min(pending) if pending else None
+            if next_due:
+                status.value += f" · Lượt tiếp theo {_format_review_due(next_due)}"
+            candidates = due_now
+        else:
+            active = [vid for vid in order if cards[vid].score < 6]
+            status.value = f"Hoàn thành {len(order) - len(active)}/{len(order)} từ"
+            progress_bar.value = (len(order) - len(active)) / len(order) if order else 0
+            candidates = []
+            waiting = []
+            for vid in active:
+                card = cards[vid]
+                other_cards = sum(other.last_quick_id > card.last_quick_id for other in saved.values())
+                if quick_review_ready(card.last_quick_at, other_cards, gap, now):
+                    candidates.append(vid)
+                else:
+                    waiting.append(card.last_quick_at + QUICK_REVIEW_WAIT)
+            next_due = min(waiting) if waiting else None
 
-    def show_finish_screen(first_load=False):
-        card_area.content = nb_card(
-            ft.Column([
-                ft.Text("🎉 HOÀN THÀNH PHIÊN HỌC", size=24, weight=ft.FontWeight.W_900, color="#166534"),
-                ft.Container(height=8),
-                ft.Text("Tất cả các từ vựng trong bài học này đã được ghi nhớ thành công!", size=14, color=TEXT_DARK),
-                ft.Container(height=24),
-                nb_button("Quay lại danh sách", on_click=lambda e: _exit_session(), bgcolor=TEXT_DARK, color=TEXT_WHITE)
-            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-            padding=48
-        )
+        queue = [vid for vid in candidates if vid not in skipped]
+        if not order:
+            message = ("Bài học này chưa có từ vựng nào." if study_mode == "review"
+                       else "Bài học này chưa có từ vựng có nghĩa tiếng Việt.")
+            finish("Chưa có flashcard", message, False)
+        elif not queue:
+            if candidates:
+                finish("Còn thẻ đã bỏ qua", f"Có {len(candidates)} thẻ có thể ôn ngay.", True)
+            elif next_due:
+                finish("Đã ôn hết thẻ sẵn sàng", f"Lượt ôn tiếp theo {_format_review_due(next_due)}.", True)
+            else:
+                finish("Hoàn thành phiên học", "Các từ trong phiên đã đạt 6 điểm.", False)
+        else:
+            vid = queue[0]
+            card = cards[vid]
+            attempt = uuid4().hex
+            current_attempt = attempt
+            graded = False
+            typing_score = 0 if fsrs_mode else card.score
+            exercise = study_mode if study_mode != "review" else ("spelling" if typing_score >= 3 else "recognition")
+
+            def save_rating(rating):
+                nonlocal graded
+                updated = record_review(lesson_id, vid, attempt, rating, exercise, review_mode, gap=gap)
+                graded = updated is not None
+                if updated is None:
+                    return "Tiến độ đã thay đổi. Chuyển thẻ để làm mới."
+                return (f"Lần ôn tiếp theo {_format_review_due(updated.due)}" if fsrs_mode
+                        else f"Đã ghi nhận · Điểm {updated.score:g}/6")
+
+            def advance():
+                if not graded:
+                    skipped.add(vid)
+                order.remove(vid)
+                order.append(vid)
+                show_next()
+
+            def next_card():
+                with lock:
+                    if current_attempt == attempt:
+                        advance()
+
+            def on_rate(rating):
+                with lock:
+                    if current_attempt == attempt:
+                        if not graded:
+                            save_rating(rating)
+                        advance()
+
+            def first_answer(rating):
+                with lock:
+                    if current_attempt == attempt and (not fsrs_mode or rating == "FORGOT"):
+                        return save_rating(rating)
+                return None
+
+            label = None
+            if fsrs_mode:
+                if card.needs_confirmation:
+                    label = "Cần ôn xác nhận điểm cũ"
+                elif card.seen:
+                    label = f"Đến hạn {_format_review_due(card.due)} · Đã ôn {card.seen} lượt"
+                else:
+                    label = "Thẻ mới"
+            card_area.content = build_flashcard_view(
+                vocab=vocab[vid], score=typing_score, seen=card.seen, on_rate=on_rate,
+                on_speak=flashcard_speaker(page, vocab, queue), on_next=next_card,
+                flip_ref=flip_ref, study_mode=study_mode, hotkeys=hotkeys,
+                on_first_answer=first_answer, progress_label=label,
+            )
         if not first_load:
+            status.update()
+            progress_bar.update()
             card_area.update()
 
     bind_flashcard_keyboard(page, flip_ref)
-
-    if vocab_list:
-        show_next(first_load=True)
-    else:
-        message = ("Bài học này chưa có từ vựng nào." if study_mode == "review"
-                   else "Bài học này chưa có từ vựng có nghĩa tiếng Việt.")
-        card_area.content = ft.Text(message, size=14, color=TEXT_GRAY)
-
-    return session_view
+    show_next(first_load=True)
+    return session
 
 
 def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mode: str = "review") -> ft.Control:
@@ -3302,7 +3335,6 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mod
 
     state = {
         "queue": list(range(len(vocab_list))),
-        "current_ptr": 0,
         "scores": [0] * len(vocab_list),
         "seens": [0] * len(vocab_list),
         "mastered": [False] * len(vocab_list),
@@ -3351,27 +3383,33 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mod
             return
 
         curr_idx = state["queue"][0]
-        state["current_ptr"] = curr_idx
+        graded = advanced = False
 
-        def on_rate_callback(rating: str):
-            rate_rates = {"FORGOT": -1, "VAGUE": 0, "RECALL": 1, "EASY": 2}
-            pts = rate_rates.get(rating, 0)
+        def first_answer(rating):
+            nonlocal graded
+            if graded or advanced:
+                return None
+            graded = True
             state["seens"][curr_idx] += 1
-            state["scores"][curr_idx] = max(0.0, round(float(state["scores"][curr_idx]) + pts, 2))
-            
-            if state["scores"][curr_idx] >= 6:
-                state["mastered"][curr_idx] = True
-
+            score = quick_score(state["scores"][curr_idx], rating)
+            state["scores"][curr_idx] = score
+            state["mastered"][curr_idx] = score >= 6
             update_progress()
-            
-            if curr_idx in state["queue"]:
-                state["queue"].remove(curr_idx)
-            if not state["mastered"][curr_idx]:
+            return f"Đã ghi nhận · Điểm {score:g}/6"
+
+        def on_next_card():
+            nonlocal advanced
+            if advanced:
+                return
+            advanced = True
+            state["queue"].remove(curr_idx)
+            if graded and not state["mastered"][curr_idx]:
                 state["queue"].append(curr_idx)
             show_next()
 
-        def on_next_card():
-            on_rate_callback("EASY")
+        def on_rate_callback(rating):
+            first_answer(rating)
+            on_next_card()
 
         card_area.content = build_flashcard_view(
             vocab=vocab_list[curr_idx],
@@ -3383,6 +3421,7 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mod
             flip_ref=flip_ref,
             study_mode=study_mode,
             hotkeys=hotkeys,
+            on_first_answer=first_answer,
         )
         if not first_load:
             card_area.update()
@@ -3392,7 +3431,7 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mod
             ft.Column([
                 ft.Text("🎉 PHIÊN HỌC HOÀN THÀNH", size=24, weight=ft.FontWeight.W_900, color="#166534"),
                 ft.Container(height=8),
-                ft.Text("Hoàn thành luyện tập ngẫu nhiên!", size=14, color=TEXT_DARK),
+                ft.Text(f"Đạt 6 điểm ở {sum(state['mastered'])}/{len(vocab_list)} từ.", size=14, color=TEXT_DARK),
                 ft.Container(height=24),
                 nb_button("Quay lại", on_click=lambda e: _exit_session(), bgcolor=TEXT_DARK, color=TEXT_WHITE)
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
@@ -4136,14 +4175,8 @@ def main(page: ft.Page) -> None:
 
     threading.Thread(target=_bg_init, daemon=True, name="InitDiagnostics").start()
 
-    # Khởi tạo DB SQLite & kiểm tra suy giảm điểm mỗi ngày không học (-0.5 điểm/ngày)
+    # Khởi tạo DB SQLite và cập nhật schema nếu cần.
     init_db()
-    try:
-        decay_res = apply_daily_score_decay()
-        if decay_res.get("decayed_count", 0) > 0:
-            logger.info(f"[SRS Decay] Đã áp dụng giảm điểm cho {decay_res['decayed_count']} từ vựng chưa ôn tập.")
-    except Exception as e:
-        logger.error(f"[SRS Decay Error] {e}", exc_info=True)
 
     # Trạng thái điều hướng chính
     state = {"route": "dashboard"}
@@ -4191,10 +4224,6 @@ def main(page: ft.Page) -> None:
         layout.controls[0] = make_sidebar(route)
 
         if route == "dashboard":
-            try:
-                apply_daily_score_decay()
-            except Exception:
-                pass
             content_area.content = build_dashboard(page, navigate, show_vocab_list_dialog)
         elif route == "lessons":
             content_area.content = build_lessons_screen(page, start_active_session, open_lesson_editor)
@@ -4212,14 +4241,15 @@ def main(page: ft.Page) -> None:
         page.update()
 
     # Hàm bắt đầu session học tập (Flashcard / Reading)
-    def start_active_session(session_type: str, item_id: int, shuffle: bool = True, study_mode: str = "review"):
+    def start_active_session(session_type: str, item_id: int, shuffle: bool = True, study_mode: str = "review",
+                             review_mode: str | None = None):
         page.on_keyboard_event = None
         page.data["audio_player"].stop()
         logger.info(f"Bắt đầu phiên học: {session_type} (id={item_id}, shuffle={shuffle})")
         # Tắt sidebar tạm thời khi đang học để tối ưu không gian hiển thị
         if session_type == "flashcard":
             content_area.content = build_flashcard_session(page, item_id, on_exit=lambda: navigate("lessons"),
-                                                           shuffle=shuffle, study_mode=study_mode)
+                                                           shuffle=shuffle, study_mode=study_mode, review_mode=review_mode)
         elif session_type == "reading":
             content_area.content = build_reading_session(page, item_id, on_exit=lambda: navigate("lessons"), shuffle=shuffle)
         elif session_type == "random_flashcard":

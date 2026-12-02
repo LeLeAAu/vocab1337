@@ -1,0 +1,156 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import flet as ft
+from fsrs import Card, Rating, Scheduler
+
+import database
+import flashcard_reviews as reviews
+import ingestion
+import main
+
+
+class LessonReviewTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(database, "DB_PATH", Path(folder) / "test.db"))
+        database.init_db()
+        lesson = ingestion.load_lesson_from_dict({
+            "title": "Words",
+            "vocab": [{"word": word, "definition_vi_simple": "từ"} for word in ("alpha", "beta", "gamma")],
+        })
+        self.assertTrue(lesson["success"], lesson)
+        self.lesson_id = lesson["lesson_id"]
+        self.ids = json.loads(database.get_lesson_by_id(self.lesson_id)["vocab_ids"])
+        self.now = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
+
+    def choose(self, mode, now=None):
+        reviews.prepare_lesson_reviews(self.lesson_id, self.ids, mode, now or self.now)
+
+    def rate(self, index, attempt, rating="RECALL", mode="quick", now=None):
+        return reviews.record_review(self.lesson_id, self.ids[index], attempt, rating, "meaning_text",
+                                     mode, gap=2, now=now or self.now)
+
+    def progress(self, index=0):
+        return reviews.load_lesson_reviews(self.lesson_id)[self.ids[index]]
+
+    def fsrs_card(self, index=0):
+        row = next(row for row in database.get_progress_by_lesson(self.lesson_id) if row["vocab_id"] == self.ids[index])
+        return Card.from_json(row["fsrs_card"])
+
+    def test_quick_points_require_other_cards_or_elapsed_time(self):
+        self.choose("quick")
+        self.assertEqual(self.rate(0, "first", "EASY").score, 1)
+        self.assertIsNone(self.rate(0, "repeat"))
+        self.rate(1, "second", "VAGUE")
+        self.assertIsNone(self.rate(0, "too-soon"))
+        self.rate(2, "third")
+        self.assertEqual(self.rate(0, "after-gap", "FORGOT").score, 0)
+        self.assertEqual(self.rate(0, "after-time", now=self.now + reviews.QUICK_REVIEW_WAIT).score, 1)
+        self.assertEqual(self.progress().seen, 3)
+
+    def test_review_attempt_is_idempotent_even_across_workers(self):
+        self.choose("quick")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.rate(0, "same"), range(2)))
+        self.assertEqual(sum(r is not None for r in results), 1)
+        self.assertIsNone(self.rate(0, "same", now=self.now + timedelta(minutes=6)))
+        self.assertEqual(self.progress().score, 1)
+        self.assertEqual(self.progress().seen, 1)
+
+    def test_legacy_score_seeds_confirmation_and_survives_mode_switches(self):
+        with database.get_connection() as conn:
+            conn.execute("UPDATE Progress SET score = 6, status = 'mastered' WHERE vocab_id = ?", (self.ids[0],))
+        self.choose("fsrs")
+        card = self.fsrs_card()
+        self.assertEqual(card.stability, 14)
+        self.assertEqual(card.due, self.now)
+        self.assertIsNone(card.last_review)
+        self.assertTrue(self.progress().needs_confirmation)
+        self.assertEqual(self.progress().seen, 1)  # Legacy aggregate display only.
+        self.choose("quick", self.now + timedelta(days=1))
+        self.assertEqual(database.get_lesson_by_id(self.lesson_id)["review_mode"], "quick")
+        self.assertEqual(self.progress().score, 6)
+        self.choose("fsrs", self.now + timedelta(days=2))
+        self.assertEqual(self.fsrs_card(), card)
+        self.assertEqual(database.get_all_lessons()[0]["review_mode"], "fsrs")
+        with database.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews").fetchone()[0], 0)
+
+    def test_fsrs_replays_real_quick_reviews_and_applies_later_ones_once(self):
+        self.choose("quick")
+        self.rate(0, "early")
+        later = self.now + timedelta(days=2)
+        self.rate(0, "later", "VAGUE", now=later)
+        self.choose("fsrs", later)
+        scheduler = Scheduler(enable_fuzzing=False)
+        expected = Card(card_id=self.ids[0], due=self.now)
+        expected, _ = scheduler.review_card(expected, Rating.Good, self.now)
+        expected, _ = scheduler.review_card(expected, Rating.Hard, later)
+        self.assertEqual(self.fsrs_card(), expected)
+        tomorrow = later + timedelta(days=1)
+        self.choose("quick", tomorrow)
+        self.rate(0, "again", "FORGOT", now=tomorrow)
+        expected, _ = scheduler.review_card(expected, Rating.Again, tomorrow)
+        self.choose("fsrs", tomorrow)
+        self.assertEqual(self.fsrs_card(), expected)
+        self.assertEqual(self.progress().seen, 3)
+
+    def test_fsrs_uses_due_times_and_seeds_quick_only_once(self):
+        self.choose("fsrs")
+        first = self.rate(0, "fsrs-easy", "EASY", "fsrs")
+        self.assertGreater(first.due, self.now)
+        self.assertIsNone(self.rate(0, "not-due", "EASY", "fsrs"))
+        card = self.fsrs_card()
+        self.choose("quick")
+        translated = self.progress().score
+        self.assertEqual(translated, reviews.score_from_stability(card.stability))
+        self.assertGreater(translated, 0)
+        self.choose("fsrs", first.due)
+        self.assertIsNotNone(self.rate(0, "fsrs-again", "FORGOT", "fsrs", first.due))
+        self.choose("quick", first.due)
+        self.assertEqual(self.progress().score, translated)
+
+    def test_rating_at_the_boundary_uses_the_documented_conversion_table(self):
+        for score, stability in enumerate(reviews.STABILITY_THRESHOLDS, 1):
+            self.assertEqual(reviews.score_from_stability(stability), score)
+            self.assertEqual(reviews.score_from_stability(stability - 0.001), score - 1)
+
+    def test_enter_skips_ungraded_flashcard_and_does_not_write_history(self):
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(ft.Control, "update"):
+            main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Space")))
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+        self.assertEqual(self.progress().score, 0)
+        self.assertEqual(self.progress().seen, 0)
+
+    def test_correcting_a_wrong_answer_does_not_earn_a_second_grade(self):
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(ft.Control, "update"):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False, study_mode="meaning_text")
+            card_container = session.controls[2].content.controls[0]
+            answer = next(control for control in card_container.content.controls if isinstance(control, ft.TextField))
+            answer.value = "sai"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            answer.value = "từ"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+        self.assertEqual(self.progress().score, 0)
+        self.assertEqual(self.progress().seen, 1)
+        with database.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT rating FROM FlashcardReviews").fetchone()[0], "FORGOT")
+
+    def test_deleting_lesson_cascades_to_review_history(self):
+        self.choose("quick")
+        self.rate(0, "first")
+        database.delete_lesson(self.lesson_id)
+        with database.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews").fetchone()[0], 0)

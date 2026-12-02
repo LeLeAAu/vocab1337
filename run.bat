@@ -52,7 +52,7 @@ echo.
 
 REM Kiem tra va tu dong cai dat thu vien tu requirements.txt neu thieu
 if exist "requirements.txt" (
-    %PY_CMD% -c "import flet, flet_audio, edge_tts" >nul 2>&1
+    %PY_CMD% -c "import flet, flet_audio, edge_tts; from fsrs import Card, Scheduler" >nul 2>&1
     if !ERRORLEVEL! neq 0 (
         echo ===================================================
         echo [HE THONG] Phat hien thieu thu vien can thiet!

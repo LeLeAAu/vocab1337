@@ -38,8 +38,10 @@ from story_taxonomy import (
     TAXONOMY_PRESETS,
 )
 
+from app_paths import resolve_resource_dir
+
 # ── Hằng số ───────────────────────────────────────────────────────────────────
-PROMPTS_DIR = Path(__file__).parent / "prompts"
+PROMPTS_DIR = resolve_resource_dir("prompts")
 
 # Thứ tự xoay vòng loại câu hỏi và thao tác tư duy cho 10 bước (indices 0-9)
 QUESTION_TYPE_ROTATION = [

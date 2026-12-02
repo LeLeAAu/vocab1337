@@ -1,4 +1,5 @@
 """Shared Neubrutalism palette and controls. No page or application state."""
+import colorsys
 import flet as ft
 
 BG_PAGE    = "#f3f4f6"
@@ -79,3 +80,16 @@ def close_dialog(dialog):
     """Dismiss this dialog, even if a SnackBar is now at the top of the stack."""
     dialog.open = False
     dialog.update()
+
+
+def lesson_mastery_color(ratio: float) -> str:
+    """Interpolate lesson card accent color from red-orange (0%) to bright green (100%)."""
+    t = max(0.0, min(1.0, float(ratio)))
+    h0, s0, v0 = colorsys.rgb_to_hsv(239 / 255, 86 / 255, 38 / 255)   # #ef5626
+    h1, s1, v1 = colorsys.rgb_to_hsv(32 / 255, 229 / 255, 14 / 255)   # #20e50e
+    r, g, b = colorsys.hsv_to_rgb(
+        h0 + (h1 - h0) * t,
+        s0 + (s1 - s0) * t,
+        v0 + (v1 - v0) * t,
+    )
+    return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"

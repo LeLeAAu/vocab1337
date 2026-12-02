@@ -40,6 +40,7 @@ from components.theme import (
     BG_PAGE, BG_WHITE, BG_SIDEBAR, TEXT_DARK, TEXT_GRAY, TEXT_WHITE,
     CLR_GREEN, CLR_BLUE, CLR_YELLOW, CLR_RED, SHADOW_SM, SHADOW_MD, SHADOW_LG,
     mk_border, pad, marg, nb_button, nb_card, label_text, heading_text, close_dialog,
+    lesson_mastery_color,
 )
 from views.dashboard import build_dashboard
 from views.sidebar import build_sidebar
@@ -47,7 +48,8 @@ from views.random_practice import build_random_screen
 
 
 import os
-SETTINGS_FILE = Path("settings.json")
+from app_paths import get_app_dir
+SETTINGS_FILE = get_app_dir() / "settings.json"
 
 DEFAULT_SETTINGS = {
     "whisper_model": "base",
@@ -1008,42 +1010,71 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
                 vocab_ids = []
             vocab_count = len(vocab_ids)
 
+            progress_rows = get_progress_by_lesson(les["id"])
+            progress_map = {p["vocab_id"]: p for p in progress_rows}
+            mastered_in_lesson = sum(
+                1 for vid in vocab_ids
+                if (p := progress_map.get(vid)) and (p.get("status") == "mastered" or float(p.get("score") or 0) >= 6)
+            )
+            mastery_ratio = (mastered_in_lesson / vocab_count) if vocab_count > 0 else 0.0
+            accent_color = lesson_mastery_color(mastery_ratio)
+
             les_title = les.get("title") or "BÀI HỌC"
             les_story = les.get("story_context") or ""
-            lesson_card = nb_card(
+            card_row = ft.Row([
+                ft.Column([
+                    ft.Text(les_title.upper(), size=18, weight=ft.FontWeight.W_900, color=TEXT_DARK),
+                    ft.Text(f"Số từ vựng: {vocab_count} từ  |  Tạo ngày: {str(les.get('created_at', ''))[:10]}", size=12, color=TEXT_GRAY, weight=ft.FontWeight.W_600),
+                    ft.Container(height=6),
+                    ft.Text(les_story[:120] + "..." if len(les_story) > 120 else les_story, size=13, color=TEXT_GRAY, italic=True),
+                ], expand=True, spacing=2),
                 ft.Row([
-                    ft.Column([
-                        ft.Text(les_title.upper(), size=18, weight=ft.FontWeight.W_900, color=TEXT_DARK),
-                        ft.Text(f"Số từ vựng: {vocab_count} từ  |  Tạo ngày: {str(les.get('created_at', ''))[:10]}", size=12, color=TEXT_GRAY, weight=ft.FontWeight.W_600),
-                        ft.Container(height=6),
-                        ft.Text(les_story[:120] + "..." if len(les_story) > 120 else les_story, size=13, color=TEXT_GRAY, italic=True),
-                    ], expand=True, spacing=2),
-                    ft.Row([
-                        nb_button("FLASHCARD", on_click=lambda e, lid=les["id"]: show_flashcard_mode_dialog(lid), bgcolor=CLR_YELLOW),
-                        nb_button("ĐỌC HIỂU", on_click=lambda e, lid=les["id"]: show_reading_mode_dialog(lid), bgcolor=CLR_BLUE),
+                    nb_button("FLASHCARD", on_click=lambda e, lid=les["id"]: show_flashcard_mode_dialog(lid), bgcolor=CLR_YELLOW),
+                    nb_button("ĐỌC HIỂU", on_click=lambda e, lid=les["id"]: show_reading_mode_dialog(lid), bgcolor=CLR_BLUE),
+                    ft.Container(
+                        content=ft.Text("📤", size=16, color=TEXT_DARK),
+                        bgcolor=BG_WHITE,
+                        border=mk_border(2, TEXT_DARK),
+                        shadow=SHADOW_SM,
+                        padding=pad(h=12, v=12),
+                        on_click=lambda e, lid=les["id"], lt=les_title: handle_export_lesson(page, lid, lt),
+                        ink=True,
+                        tooltip="Xuất bài học (JSON)",
+                    ),
+                    ft.Container(
+                        content=ft.Text("⚙", size=16, color=TEXT_WHITE),
+                        bgcolor=TEXT_DARK,
+                        border=mk_border(2, TEXT_DARK),
+                        shadow=SHADOW_SM,
+                        padding=pad(h=12, v=12),
+                        on_click=lambda e, lid=les["id"]: on_edit_lesson(lid),
+                        ink=True,
+                        tooltip="Chỉnh sửa bài học",
+                    ),
+                ], spacing=10)
+            ], spacing=20)
+            lesson_card = ft.Container(
+                content=ft.Stack(
+                    [
                         ft.Container(
-                            content=ft.Text("📤", size=16, color=TEXT_DARK),
-                            bgcolor=BG_WHITE,
-                            border=mk_border(2, TEXT_DARK),
-                            shadow=SHADOW_SM,
-                            padding=pad(h=12, v=12),
-                            on_click=lambda e, lid=les["id"], lt=les_title: handle_export_lesson(page, lid, lt),
-                            ink=True,
-                            tooltip="Xuất bài học (JSON)",
+                            bgcolor=accent_color,
+                            width=225,
+                            top=-80,
+                            bottom=-80,
+                            right=-80,
+                            rotate=ft.Rotate(angle=0.26, alignment=ft.Alignment(0, 0)),
                         ),
                         ft.Container(
-                            content=ft.Text("⚙", size=16, color=TEXT_WHITE),
-                            bgcolor=TEXT_DARK,
-                            border=mk_border(2, TEXT_DARK),
-                            shadow=SHADOW_SM,
-                            padding=pad(h=12, v=12),
-                            on_click=lambda e, lid=les["id"]: on_edit_lesson(lid),
-                            ink=True,
-                            tooltip="Chỉnh sửa bài học",
+                            content=card_row,
+                            padding=24,
                         ),
-                    ], spacing=10)
-                ], spacing=20),
-                shadow_size="sm"
+                    ],
+                ),
+                bgcolor=BG_WHITE,
+                border=mk_border(3, TEXT_DARK),
+                border_radius=0,
+                shadow=SHADOW_SM,
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             )
             lessons_list.controls.append(lesson_card)
 
@@ -2029,7 +2060,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     # ── Log box ───────────────────────────────────────────────────────────────
     pl_log_col = ft.Column(spacing=3, scroll=ft.ScrollMode.AUTO, expand=True)
 
-    LOGS_DIR_PL = Path(__file__).parent / "logs"
+    LOGS_DIR_PL = get_app_dir() / "logs"
 
     def _add_log(msg: str, level: str = "INFO"):
         now_str = datetime.now().strftime("%H:%M:%S")
@@ -2413,7 +2444,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
 
     def open_logs_dir(e=None):
         import sys, subprocess
-        logs_path = Path(__file__).parent / "logs"
+        logs_path = get_app_dir() / "logs"
         logs_path.mkdir(parents=True, exist_ok=True)
         try:
             if sys.platform == "win32":

@@ -23,8 +23,10 @@ except ImportError as _e:
     EDGE_TTS_AVAILABLE = False
     logger.warning("Không thể import edge_tts: %s", _e)
 
+from app_paths import get_app_dir
+
 # Thư mục cache âm thanh
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "audio")
+CACHE_DIR = str(get_app_dir() / "cache" / "audio")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 # Danh sách giọng đọc đề xuất (ưu tiên chuẩn Anh - Anh / British English)

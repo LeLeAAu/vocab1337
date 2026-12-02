@@ -10,12 +10,13 @@ import sqlite3
 from pathlib import Path
 from datetime import datetime
 
+from app_paths import get_app_dir
 from logger import get_logger
 
 logger = get_logger("db")
 
 # ── Đường dẫn database ────────────────────────────────────────────────────────
-DB_PATH = Path(__file__).parent / "brain_archive.db"
+DB_PATH = get_app_dir() / "brain_archive.db"
 
 
 # ── Kết nối ──────────────────────────────────────────────────────────────────
@@ -781,7 +782,7 @@ def export_lesson_to_file(lesson_id: int, output_dir: Path | str = None) -> Path
         return None
 
     if output_dir is None:
-        target_dir = Path(__file__).parent / "exports"
+        target_dir = get_app_dir() / "exports"
     else:
         target_dir = Path(output_dir)
 

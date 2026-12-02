@@ -77,8 +77,10 @@ def check_pronunciation(
     settings_model = model_size
     settings_device = device
     try:
-        if os.path.exists("settings.json"):
-            with open("settings.json", "r", encoding="utf-8") as f:
+        from app_paths import get_app_dir
+        cfg_file = get_app_dir() / "settings.json"
+        if cfg_file.exists():
+            with open(cfg_file, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
                 settings_model = cfg.get("whisper_model", model_size)
                 settings_device = cfg.get("device", device)
@@ -178,7 +180,8 @@ def verify_voice_pronunciation(
 
     temporary = output_wav is None
     if temporary:
-        cache_dir = os.path.join(os.path.dirname(__file__), "cache")
+        from app_paths import get_app_dir
+        cache_dir = str(get_app_dir() / "cache")
         os.makedirs(cache_dir, exist_ok=True)
         fd, output_wav = tempfile.mkstemp(suffix=".wav", dir=cache_dir)
         os.close(fd)

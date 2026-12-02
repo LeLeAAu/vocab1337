@@ -18,8 +18,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Dict, Optional, Any
 
+from app_paths import get_app_dir
+
 # ── Đường dẫn thư mục & tệp log ────────────────────────────────────────────────
-BASE_DIR = Path(__file__).parent.resolve()
+BASE_DIR = get_app_dir()
 LOGS_DIR = BASE_DIR / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 

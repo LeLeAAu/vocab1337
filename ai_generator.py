@@ -24,7 +24,9 @@ except ImportError as _e:
 
 
 # ── Quản lý tập tin Prompts ──────────────────────────────────────────────────
-PROMPTS_DIR = os.path.join(os.path.dirname(__file__), "prompts")
+from app_paths import get_app_dir, resolve_resource_dir
+
+PROMPTS_DIR = str(resolve_resource_dir("prompts"))
 
 def load_prompt_file(filename: str, default_content: str = "") -> str:
     """
@@ -259,7 +261,7 @@ def generate_instant_question(
 
     # Đọc cấu hình settings.json
     settings = {}
-    cfg_path = os.path.join(os.path.dirname(__file__), "settings.json")
+    cfg_path = str(get_app_dir() / "settings.json")
     if os.path.exists(cfg_path):
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:

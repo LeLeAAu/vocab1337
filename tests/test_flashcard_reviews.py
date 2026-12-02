@@ -15,12 +15,14 @@ import database
 import flashcard_reviews as reviews
 import ingestion
 import main
+from test_runtime_improvements import walk
 
 
 class LessonReviewTests(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(database, "DB_PATH", Path(folder) / "test.db"))
+        self.enterContext(patch.object(main, "SETTINGS_FILE", Path(folder) / "settings.json"))
         database.init_db()
         lesson = ingestion.load_lesson_from_dict({
             "title": "Words",
@@ -76,11 +78,9 @@ class LessonReviewTests(unittest.TestCase):
         self.assertTrue(self.progress().needs_confirmation)
         self.assertEqual(self.progress().seen, 1)  # Legacy aggregate display only.
         self.choose("quick", self.now + timedelta(days=1))
-        self.assertEqual(database.get_lesson_by_id(self.lesson_id)["review_mode"], "quick")
         self.assertEqual(self.progress().score, 6)
         self.choose("fsrs", self.now + timedelta(days=2))
         self.assertEqual(self.fsrs_card(), card)
-        self.assertEqual(database.get_all_lessons()[0]["review_mode"], "fsrs")
         with database.get_connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews").fetchone()[0], 0)
 
@@ -131,6 +131,39 @@ class LessonReviewTests(unittest.TestCase):
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
         self.assertEqual(self.progress().score, 0)
         self.assertEqual(self.progress().seen, 0)
+
+    def test_setting_applies_to_all_lessons_and_keeps_existing_review_states(self):
+        second = ingestion.load_lesson_from_dict({"title": "Second", "vocab": [{"word": "alpha"}]})["lesson_id"]
+        with database.get_connection() as conn:
+            # Simulate the per-lesson preference field left by an older app version.
+            conn.execute("ALTER TABLE Lessons ADD COLUMN review_mode TEXT DEFAULT 'quick'")
+            conn.execute("UPDATE Lessons SET review_mode = 'fsrs' WHERE id = ?", (second,))
+        self.choose("quick")
+        self.rate(0, "quick-first")
+        page = Mock(data={"audio_player": Mock()})
+
+        def selector():
+            return next(c for c in walk(main.build_settings_screen(page)) if isinstance(c, ft.RadioGroup))
+
+        radio = selector()
+        self.assertEqual(radio.value, "quick")
+        radio.value = "fsrs"
+        radio.on_change(SimpleNamespace(control=radio))
+        self.assertEqual(selector().value, "fsrs")
+        lesson_screen = main.build_lessons_screen(page, Mock(), Mock())
+        self.assertEqual(sum(isinstance(c, ft.Text) and (c.value or "").startswith("Nhớ lâu · FSRS")
+                             for c in walk(lesson_screen)), 2)
+        for lesson_id in (self.lesson_id, second):
+            session = main.build_flashcard_session(page, lesson_id, Mock(), shuffle=False)
+            self.assertTrue(any(isinstance(c, ft.Text) and (c.value or "").startswith("Nhớ lâu · FSRS")
+                                for c in walk(session)))
+        scheduled = self.fsrs_card()
+        radio = selector()
+        radio.value = "quick"
+        radio.on_change(SimpleNamespace(control=radio))
+        self.assertEqual(selector().value, "quick")
+        self.assertEqual(self.progress().score, 1)
+        self.assertEqual(self.fsrs_card(), scheduled)
 
     def test_correcting_a_wrong_answer_does_not_earn_a_second_grade(self):
         page = Mock(data={"audio_player": Mock()})

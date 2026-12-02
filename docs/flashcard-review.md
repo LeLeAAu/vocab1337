@@ -1,6 +1,6 @@
 # Học nhanh và Nhớ lâu
 
-Mỗi bài học nhớ chế độ ôn đã chọn trong hộp thoại **Flashcard**. Bạn có thể dùng cả hai chế độ với thẻ lật, nhập nghĩa khi nhìn từ hoặc nhập nghĩa khi nghe từ.
+Chọn trong **Cài đặt → Chế độ ôn flashcard** để áp dụng cho mọi bài học. Ứng dụng dùng **Học nhanh** khi chưa có lựa chọn chung. Hai chế độ dùng được với thẻ lật, nhập nghĩa khi nhìn từ hoặc nhập nghĩa khi nghe từ. Tiến độ vẫn được lưu riêng cho từng bài học.
 
 ## Học nhanh
 

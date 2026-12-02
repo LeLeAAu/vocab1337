@@ -3,6 +3,7 @@
   "device": "cuda",
   "tts_voice": "en-GB-RyanNeural",
   "tts_rate": "+0%",
+  "flashcard_review_mode": "quick",
   "ai_provider": "gemini",
   "pipeline_model_ollama": "qwen3:1.7b",
   "pipeline_model_openai": "gpt-4o-mini",

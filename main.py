@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "device": "cpu",
     "tts_voice": "en-GB-SoniaNeural",
     "tts_rate": "+0%",
+    "flashcard_review_mode": "quick",
     "ai_provider": "gemini",
     "pipeline_model_ollama": "qwen3:4b",
     "pipeline_model_openai": "gpt-4o-mini",
@@ -88,12 +89,18 @@ def load_settings() -> dict:
     return cfg
 
 
-def save_settings(settings: dict):
+def save_settings(settings: dict) -> bool:
     try:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(settings, f, indent=2, ensure_ascii=False)
     except Exception:
-        pass
+        return False
+    return True
+
+
+def get_flashcard_review_mode(settings: dict) -> str:
+    mode = settings.get("flashcard_review_mode")
+    return mode if isinstance(mode, str) and mode in REVIEW_MODES else DEFAULT_SETTINGS["flashcard_review_mode"]
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -837,20 +844,16 @@ def handle_export_lesson(page: ft.Page, lesson_id: int, lesson_title: str):
 
 def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.Control:
     lessons = get_all_lessons()
+    review_mode = get_flashcard_review_mode(load_settings())
     
     lessons_list = ft.Column(spacing=16, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def show_flashcard_mode_dialog(lesson_id: int):
         mode = flashcard_mode_picker()
-        lesson = get_lesson_by_id(lesson_id) or {}
-        scheduler = ft.RadioGroup(value=lesson.get("review_mode") or "quick", content=ft.Column([
-            ft.Radio(value=key, label=label) for key, label in REVIEW_MODES.items()
-        ], spacing=0))
 
         def close_and_navigate(shuffle: bool):
             safe_close_dialog(page, dlg)
-            on_start_session("flashcard", lesson_id, shuffle=shuffle, study_mode=mode.value or "review",
-                             review_mode=scheduler.value or "quick")
+            on_start_session("flashcard", lesson_id, shuffle=shuffle, study_mode=mode.value or "review")
 
         def on_shuffled(e):
             close_and_navigate(shuffle=True)
@@ -862,9 +865,6 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
             modal=True,
             title=ft.Text("CHỌN CHẾ ĐỘ FLASHCARD", size=16, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             content=ft.Column([
-                ft.Text("Lịch ôn của bài", size=13, weight=ft.FontWeight.W_700, color=TEXT_DARK),
-                scheduler,
-                ft.Container(height=8),
                 ft.Text("Dạng flashcard", size=13, weight=ft.FontWeight.W_700, color=TEXT_DARK),
                 mode,
                 ft.Container(height=8),
@@ -1044,9 +1044,8 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
             )
             mastery_ratio = (mastered_in_lesson / vocab_count) if vocab_count > 0 else 0.0
             accent_color = lesson_mastery_color(mastery_ratio)
-            mode = les.get("review_mode") or "quick"
-            review_label = REVIEW_MODES[mode]
-            if mode == "fsrs":
+            review_label = REVIEW_MODES[review_mode]
+            if review_mode == "fsrs":
                 today = review_time().astimezone().date()
                 reviews = load_lesson_reviews(les["id"])
                 due_today = sum(
@@ -2563,6 +2562,28 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
     current_model = settings.get("whisper_model", "base")
     current_device = settings.get("device", "cpu")
 
+    def select_review_mode(e):
+        mode = e.control.value
+        if mode not in REVIEW_MODES or mode == get_flashcard_review_mode(settings):
+            return
+        if save_settings(settings | {"flashcard_review_mode": mode}):
+            settings["flashcard_review_mode"] = mode
+            message = f"Đã lưu chế độ ôn {REVIEW_MODES[mode]}."
+            color = TEXT_DARK
+        else:
+            e.control.value = get_flashcard_review_mode(settings)
+            message = "Không thể lưu chế độ ôn flashcard."
+            color = "#991b1b"
+        page.show_dialog(ft.SnackBar(ft.Text(message), bgcolor=color))
+        page.update()
+
+    flashcard_card = nb_card(ft.Column([
+        ft.Text("CHẾ ĐỘ ÔN FLASHCARD", size=12, weight=ft.FontWeight.W_700, color=TEXT_GRAY),
+        ft.Text("Áp dụng cho mọi bài học.", size=12, color=TEXT_GRAY),
+        ft.RadioGroup(value=get_flashcard_review_mode(settings), on_change=select_review_mode,
+                      content=ft.Column([ft.Radio(value=key, label=label) for key, label in REVIEW_MODES.items()], spacing=0)),
+    ], spacing=6), shadow_size="sm")
+
     model_containers = {}
     device_containers = {}
 
@@ -3105,6 +3126,8 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
             label_text("Hệ thống"),
             heading_text("Cài đặt"),
             ft.Container(height=1, bgcolor=TEXT_DARK, margin=marg(top=6, bottom=20)),
+            flashcard_card,
+            ft.Container(height=24),
             ft.Text("Nhấp trực tiếp để lưu cấu hình Whisper chạy cục bộ:", size=13, color=TEXT_GRAY),
             ft.Container(height=16),
             whisper_card,
@@ -3142,14 +3165,15 @@ def _format_review_due(due):
 
 
 def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool = True,
-                            study_mode: str = "review", review_mode: str | None = None) -> ft.Control:
+                            study_mode: str = "review") -> ft.Control:
     """Ôn flashcard theo lịch đã chọn cho bài học."""
     lesson = get_lesson_by_id(lesson_id)
     if not lesson:
         return ft.Text("Không tìm thấy bài học.", color=TEXT_GRAY)
-    review_mode = review_mode or lesson.get("review_mode") or "quick"
+    settings = load_settings()
+    review_mode = get_flashcard_review_mode(settings)
     fsrs_mode = review_mode == "fsrs"
-    hotkeys = load_hotkeys(load_settings())
+    hotkeys = load_hotkeys(settings)
     try:
         vocab_ids = list(dict.fromkeys(int(vid) for vid in json.loads(lesson.get("vocab_ids") or "[]")))
     except (TypeError, ValueError):
@@ -4241,15 +4265,14 @@ def main(page: ft.Page) -> None:
         page.update()
 
     # Hàm bắt đầu session học tập (Flashcard / Reading)
-    def start_active_session(session_type: str, item_id: int, shuffle: bool = True, study_mode: str = "review",
-                             review_mode: str | None = None):
+    def start_active_session(session_type: str, item_id: int, shuffle: bool = True, study_mode: str = "review"):
         page.on_keyboard_event = None
         page.data["audio_player"].stop()
         logger.info(f"Bắt đầu phiên học: {session_type} (id={item_id}, shuffle={shuffle})")
         # Tắt sidebar tạm thời khi đang học để tối ưu không gian hiển thị
         if session_type == "flashcard":
             content_area.content = build_flashcard_session(page, item_id, on_exit=lambda: navigate("lessons"),
-                                                           shuffle=shuffle, study_mode=study_mode, review_mode=review_mode)
+                                                           shuffle=shuffle, study_mode=study_mode)
         elif session_type == "reading":
             content_area.content = build_reading_session(page, item_id, on_exit=lambda: navigate("lessons"), shuffle=shuffle)
         elif session_type == "random_flashcard":

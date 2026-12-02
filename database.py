@@ -75,7 +75,6 @@ def init_db() -> None:
             questions_json  TEXT,   -- JSON array of question objects
             flashcards_json TEXT,   -- JSON array of flashcard objects
             thumbnail       TEXT,   -- đường dẫn file ảnh đại diện (tuỳ chọn)
-            review_mode     TEXT    NOT NULL DEFAULT 'quick',
             created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -140,7 +139,6 @@ def init_db() -> None:
     new_lesson_cols = [
         ("story_state", "TEXT"),
         ("thumbnail", "TEXT"),
-        ("review_mode", "TEXT NOT NULL DEFAULT 'quick'"),
     ]
     for col_name, col_type in new_lesson_cols:
         try:
@@ -275,7 +273,7 @@ def get_all_lessons() -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, title, story_context, created_at, thumbnail, review_mode FROM Lessons ORDER BY created_at DESC"
+            "SELECT id, title, story_context, created_at, thumbnail FROM Lessons ORDER BY created_at DESC"
         ).fetchall()
         return [dict(r) for r in rows]
     finally:

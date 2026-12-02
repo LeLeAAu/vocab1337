@@ -90,13 +90,12 @@ def _update_quick(conn, progress_id, score):
 
 
 def prepare_lesson_reviews(lesson_id, vocab_ids, mode, now=None):
-    """Remember the selected mode and initialize it once for each card in the session."""
+    """Initialize the selected mode once for each card in the session."""
     if mode not in REVIEW_MODES:
         raise ValueError(f"Chế độ ôn không hợp lệ: {mode}")
     now = review_time(now)
     with closing(get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE Lessons SET review_mode = ? WHERE id = ?", (mode, lesson_id))
         conn.executemany("INSERT OR IGNORE INTO Progress (lesson_id, vocab_id) VALUES (?, ?)",
                          ((lesson_id, vid) for vid in vocab_ids))
         rows = conn.execute("SELECT * FROM Progress WHERE lesson_id = ?", (lesson_id,)).fetchall()

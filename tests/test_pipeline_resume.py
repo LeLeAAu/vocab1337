@@ -13,6 +13,7 @@ from test_runtime_improvements import walk, button
 class ResumeTests(unittest.TestCase):
     def setUp(self):
         stack = self.enterContext(ExitStack())
+        self.spelling = stack.enter_context(patch.object(pipeline, '_correct_vocabulary', side_effect=lambda words, *args: words))
         self.question = stack.enter_context(patch.object(pipeline, '_generate_one_question', side_effect=self.make_question))
         self.challenge = stack.enter_context(patch.object(pipeline, '_generate_challenge', return_value={'challenge': True}))
         self.summary = stack.enter_context(patch.object(pipeline, '_generate_summary_story', return_value='Completed story'))
@@ -54,6 +55,30 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual([c.kwargs['question_number'] for c in self.question.call_args_list], [1, 2, 2, 3])
         self.assertEqual(len(resumed['questions']), 4)
         self.assertEqual(snapshot, first['checkpoint'])
+
+    def test_corrected_terms_are_used_everywhere_and_preserved_on_retry(self):
+        inputs = self.inputs | {'vocab_list': [{'word': 'recieve', 'pos': 'verb'}, {'word': 'colour'}]}
+        self.spelling.side_effect = None
+        self.spelling.return_value = ['receive', 'colour']
+        self.challenge.side_effect = [TimeoutError('provider timed out'), {}]
+        first = pipeline.run_lesson_pipeline(**inputs)
+        events = []
+        resumed = pipeline.run_lesson_pipeline(**inputs, resume_from=first['checkpoint'], on_progress=events.append)
+        self.assertTrue(resumed['success'], resumed)
+        self.spelling.assert_called_once()
+        self.assertEqual(inputs['vocab_list'][0]['word'], 'recieve')
+        for stage in (self.question, self.challenge, self.summary, self.cards):
+            self.assertEqual(stage.call_args.kwargs['vocab_list'][0], {'word': 'receive', 'pos': 'verb'})
+        self.assertEqual([v['word'] for v in resumed['vocab_with_examples']], ['receive', 'colour'])
+        self.assertTrue(any(e.get('word_corrections') == [('recieve', 'receive')] for e in events))
+
+    def test_failed_spelling_stage_can_be_retried_before_questions(self):
+        self.spelling.side_effect = [ValueError('bad spelling response'), ['hello', 'world']]
+        first = pipeline.run_lesson_pipeline(**self.inputs)
+        self.assertEqual(first['failed_step'], 0)
+        self.assertIsNone(first['checkpoint']['corrected_words'])
+        self.question.assert_not_called()
+        self.assertTrue(pipeline.run_lesson_pipeline(**self.inputs, resume_from=first['checkpoint'])['success'])
 
     def test_challenge_retry_does_not_regenerate_questions(self):
         self.challenge.side_effect = [TimeoutError('provider timed out'), {'challenge': True}]
@@ -171,6 +196,15 @@ class ResumeTests(unittest.TestCase):
 
 
 class FlashcardResumeTests(unittest.TestCase):
+    def test_spelling_requires_one_ordered_entry_per_term(self):
+        response = '{"corrections":[{"original":"recieve","corrected":"receive"},{"original":"colour","corrected":"colour"}]}'
+        words = ['recieve', 'colour']
+        with patch.object(pipeline, '_call_ai', return_value=response) as call, patch.object(pipeline, '_log_ai_raw_response'):
+            self.assertEqual(pipeline._correct_vocabulary(words, '', '', 'ollama', 'test', '', 1, None), ['receive', 'colour'])
+            self.assertIn('["recieve", "colour"]', call.call_args.args[0])
+            with self.assertRaises(ValueError):
+                pipeline._correct_vocabulary(words[::-1], '', '', 'ollama', 'test', '', 1, None)
+
     def test_actual_pool_only_generates_missing_cards(self):
         original = {0: {'word': 'hello', 'example_en': 'Already generated'}}
         done = Mock()

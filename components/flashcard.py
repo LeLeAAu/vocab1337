@@ -9,29 +9,53 @@ Hỗ trợ hiển thị đầy đủ các trường ranh giới ngữ nghĩa (Se
   - Narrative Example (Ví dụ neo vào cốt truyện EN/VI)
   - Tone & British IPA
 
-Hỗ trợ 2 chế độ:
-  - Sơ cấp (score < 3): Lật thẻ xem nghĩa, click 4 nút rating SRS.
-  - Phản xạ (score >= 3): Gõ chính xác từ vựng để lật thẻ.
+Hỗ trợ ôn từ theo điểm SRS và luyện nhập nghĩa tiếng Việt khi nhìn hoặc nghe từ.
 """
+
+import re
+import unicodedata
 
 import flet as ft
 from .theme import (TEXT_DARK, TEXT_GRAY, TEXT_WHITE, BG_WHITE, CLR_GREEN, CLR_RED,
                     CLR_BLUE, CLR_YELLOW, SHADOW_SM, SHADOW_MD, SHADOW_LG,
                     mk_border, pad, nb_card, close_dialog, nb_button as themed_button)
 from logger import get_logger
+from hotkeys import DEFAULT_HOTKEYS, RATINGS, dispatch_hotkey, hotkey_hint
 
 logger = get_logger("flashcard")
 
 
 nb_button = themed_button
+FLASHCARD_MODES = {
+    "review": "Ôn từ và lật thẻ",
+    "meaning_text": "Nhìn từ → nhập nghĩa",
+    "meaning_audio": "Nghe từ → nhập nghĩa",
+}
 
 
-def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: callable = None):
+def flashcard_mode_picker():
+    return ft.RadioGroup(value="review", content=ft.Column([
+        ft.Radio(value=key, label=label) for key, label in FLASHCARD_MODES.items()
+    ], spacing=0))
+
+
+def _normalize_meaning(text):
+    text = unicodedata.normalize("NFC", text).casefold()
+    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+
+
+def _accepted_meanings(short, detail):
+    return {_normalize_meaning(text) for text in [short, detail, *re.split(r"[;,/|\n]", short)]} - {""}
+
+
+def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: callable = None, hotkeys=None):
     """Hiện dialog Neubrutalism cho phép người học phát âm từ qua Micro và nhận đánh giá từ AI Whisper."""
     if not page:
         return
     import threading
     from audio_processor import verify_voice_pronunciation
+    hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
+    previous_keyboard = page.on_keyboard_event
 
     status_icon = ft.Text("🎙", size=26)
     status_text = ft.Text("Bấm 'Bắt đầu nói' và phát âm rõ từ vựng trong 3.5 giây.", size=13, color=TEXT_GRAY)
@@ -44,6 +68,7 @@ def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: 
     is_busy = False
 
     def close_dlg(e=None):
+        restore_keyboard()
         close_dialog(dlg)
 
     btn_close.on_click = close_dlg
@@ -110,8 +135,18 @@ def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: 
 
     btn_record.on_click = on_record_click
 
+    async def modal_keyboard(event):
+        if dlg.open:
+            await dispatch_hotkey(event, hotkeys, {"record": lambda: on_record_click(event),
+                                                   "play": (lambda: on_speak(word)) if on_speak else None})
+
+    def restore_keyboard(e=None):
+        if page.on_keyboard_event is modal_keyboard:
+            page.on_keyboard_event = previous_keyboard
+
     dlg = ft.AlertDialog(
         modal=True,
+        on_dismiss=restore_keyboard,
         title=ft.Row([
             ft.Row([
                 ft.Text("🎙", size=20),
@@ -143,6 +178,7 @@ def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: 
             ft.Row([btn_close, ft.Container(width=8), btn_record], alignment=ft.MainAxisAlignment.END),
         ], spacing=0, tight=True, width=440),
     )
+    page.on_keyboard_event = modal_keyboard
     page.show_dialog(dlg)
 
 
@@ -155,6 +191,8 @@ def build_flashcard_view(
     auto_speak_threshold: int = 3,  # score < threshold thì tự động đọc khi hiện thẻ và khi lật lần đầu
     on_next: callable = None,  # callback() -> chuyển thẻ tiếp theo (tương đương EASY) — dùng cho phím Enter
     flip_ref: dict = None,     # dict mutable để expose flip_action ra ngoài: flip_ref["flip"] = flip_action
+    study_mode: str = "review",
+    hotkeys: dict = None,
 ) -> ft.Control:
     """
     Tạo Control hiển thị thẻ Flashcard Neubrutalism hoàn chỉnh với đầy đủ các tầng ngữ nghĩa.
@@ -164,9 +202,7 @@ def build_flashcard_view(
       - Khi lật thẻ: tự đọc từ **lần đầu tiên** lật trong mỗi thẻ (reset khi chuyển thẻ).
         Lật qua lật lại sau đó không tự đọc — phải bấm nút 🔊.
 
-    Phím tắt (keyboard shortcuts):
-      - Space  → lật thẻ (flip)
-      - Enter  → chuyển thẻ tiếp theo (gọi on_next, tương đương EASY)
+    Chế độ nhập nghĩa dùng nghĩa tiếng Việt đã lưu để đối chiếu câu trả lời.
     """
     word = str(vocab.get("word") or "N/A")
     pos = str(vocab.get("pos") or "noun")
@@ -180,6 +216,10 @@ def build_flashcard_view(
         def_en_detail = str(vocab.get("definition_full_en") or "").strip()
     def_vi_detail = str(vocab.get("definition_vi") or "").strip()
     def_vi_short = str(vocab.get("definition_vi_simple") or "").strip() or def_vi_detail
+    hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
+    practice_meaning = study_mode != "review"
+    typing_card = practice_meaning or score >= 3
+    meanings_to_match = _accepted_meanings(str(vocab.get("definition_vi_simple") or ""), def_vi_detail) if practice_meaning else set()
     ex_en = str(vocab.get("example_en") or "")
     ex_vi = str(vocab.get("example_vi") or "")
     contrast = str(vocab.get("contrast") or "")
@@ -196,13 +236,18 @@ def build_flashcard_view(
         # True sau khi đã tự động đọc lần đầu khi lật thẻ này; reset về False khi chuyển thẻ mới
         "flip_auto_spoken": False,
         "was_incorrect": False,
+        "input_focused": False,
+        "answer_input": None,
+        "answer_result": "",
     }
 
-    # Helper: gọi on_speak an toàn (non-blocking, chạy trong thread riêng)
+    # on_speak đặt yêu cầu phát ngay và xử lý tải âm thanh trong nền.
     def _speak(text: str):
         if on_speak and text:
-            import threading
-            threading.Thread(target=on_speak, args=(text,), daemon=True).start()
+            on_speak(text)
+
+    def open_pronunciation(e):
+        show_pronunciation_modal(card_container.page, word, ipa, on_speak, hotkeys)
 
     card_container = ft.Container(
         bgcolor=BG_WHITE,
@@ -244,7 +289,7 @@ def build_flashcard_view(
                     ft.IconButton(
                         ft.Icons.MIC_ROUNDED,
                         tooltip="Luyện phát âm qua Micro (AI Whisper)",
-                        on_click=lambda e: show_pronunciation_modal(card_container.page, word, ipa, on_speak),
+                        on_click=open_pronunciation,
                         icon_color="#059669",
                         icon_size=22,
                     ),
@@ -260,7 +305,7 @@ def build_flashcard_view(
                         ft.IconButton(
                             ft.Icons.MIC_ROUNDED,
                             tooltip="Luyện phát âm qua Micro (AI Whisper)",
-                            on_click=lambda e: show_pronunciation_modal(card_container.page, word, ipa, on_speak),
+                            on_click=open_pronunciation,
                             icon_color="#059669",
                             icon_size=22,
                         ),
@@ -280,10 +325,10 @@ def build_flashcard_view(
             expand=True,
         )
 
-    # ── MẶT TRƯỚC: PHẢN XẠ (score >= 3) ───────────────────────────────────────
+    # ── MẶT TRƯỚC: NHẬP TỪ HOẶC NHẬP NGHĨA ──────────────────────────────────
     def make_front_active():
         input_field = ft.TextField(
-            hint_text="gõ chính xác từ...",
+            label="Nghĩa tiếng Việt" if practice_meaning else "Từ tiếng Anh",
             border_color=TEXT_DARK,
             border_width=3,
             border_radius=0,
@@ -292,11 +337,21 @@ def build_flashcard_view(
             text_style=ft.TextStyle(size=20, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             hint_style=ft.TextStyle(size=16, color="#9ca3af"),
         )
+        state["answer_input"] = input_field
+
+        def mark_focus(focused):
+            if state["answer_input"] is input_field:
+                state["input_focused"] = focused
+
+        input_field.on_focus = lambda e: mark_focus(True)
+        input_field.on_blur = lambda e: mark_focus(False)
         feedback_txt = ft.Text("", color="#991b1b", weight=ft.FontWeight.W_800, size=13)
 
         def give_up_action(e=None):
-            state["was_incorrect"] = True
-            flip_action()
+            if not state["flipped"] and state["answer_input"] is input_field:
+                state["was_incorrect"] = True
+                state["answer_result"] = ""
+                flip_action()
 
         give_up_btn = nb_button(
             "Xem đáp án",
@@ -306,60 +361,65 @@ def build_flashcard_view(
             on_click=give_up_action
         )
 
-        def on_submit(e):
-            val = " ".join((input_field.value or "").strip().lower().split())
-            target_word = " ".join(word.strip().lower().split())
-            if val == target_word:
-                input_field.bgcolor = CLR_GREEN
-                input_field.disabled = True
-                feedback_txt.value = "Chính xác! ✓"
-                feedback_txt.color = "#166534"
-                try:
-                    input_field.update()
-                    feedback_txt.update()
-                except Exception:
-                    pass
-                flip_action()
+        def on_submit(e=None):
+            if state["flipped"] or state["answer_input"] is not input_field:
+                return
+            value = (input_field.value or "").strip()
+            if practice_meaning:
+                correct = _normalize_meaning(value) in meanings_to_match
             else:
+                correct = " ".join(value.casefold().split()) == " ".join(word.casefold().split())
+            if correct:
+                state["answer_result"] = "✓ Chính xác!"
+                flip_action()
+                return
+            if value:
                 input_field.bgcolor = CLR_RED
                 state["was_incorrect"] = True
-                feedback_txt.value = "Chưa chính xác! Thử lại hoặc bấm 'Xem đáp án'."
-                feedback_txt.color = "#991b1b"
-                try:
-                    input_field.update()
-                    feedback_txt.update()
-                except Exception:
-                    pass
+                feedback_txt.value = "Chưa khớp với đáp án đã lưu. Bạn có thể thử lại hoặc xem đáp án."
+            else:
+                feedback_txt.value = "Hãy nhập câu trả lời."
+            try:
+                input_field.update()
+                feedback_txt.update()
+            except RuntimeError:
+                pass
 
-        input_field.on_submit = on_submit
+        if flip_ref is None and "Enter" in hotkeys.get("submit", ()):
+            input_field.on_submit = on_submit
+        state["submit_answer"] = on_submit
+        state["reveal_answer"] = give_up_action
+
+        if practice_meaning:
+            prompt = [ft.Text("Nhập nghĩa tiếng Việt", size=17, weight=ft.FontWeight.W_800, color=TEXT_DARK)]
+            if study_mode == "meaning_text":
+                prompt.append(ft.Text(word, size=40, weight=ft.FontWeight.W_900, color=TEXT_DARK))
+            prompt.append(nb_button("Nghe phát âm", on_click=lambda e: _speak(word)))
+        else:
+            prompt = [ft.Row([
+                nb_button("Nghe phát âm (UK)", icon="🔊", on_click=lambda e: _speak(word), width=180),
+                nb_button("Luyện nói (AI)", icon="🎙", on_click=open_pronunciation, width=180),
+            ], alignment=ft.MainAxisAlignment.CENTER, wrap=True)]
+            if def_vi_short:
+                prompt.append(ft.Text(f"Gợi ý: {def_vi_short}", size=14, color=TEXT_GRAY,
+                                      italic=True, text_align=ft.TextAlign.CENTER))
 
         return ft.Column(
             [
-                ft.Row([
-                    nb_button("Nghe phát âm (UK)", icon="🔊", on_click=lambda e: _speak(word), width=180),
-                    ft.Container(width=8),
-                    nb_button("Luyện nói (AI)", icon="🎙", on_click=lambda e: show_pronunciation_modal(card_container.page, word, ipa, on_speak), width=180),
-                ], alignment=ft.MainAxisAlignment.CENTER),
-                ft.Container(
-                    content=ft.Text(f"Gợi ý: {def_vi_short}", size=14, color=TEXT_GRAY, italic=True, text_align=ft.TextAlign.CENTER),
-                    padding=pad(left=16, right=16, top=14),
-                    visible=bool(def_vi_short),
-                ),
-                ft.Container(height=14),
-                input_field,
-                ft.Container(height=6),
-                feedback_txt,
-                ft.Container(height=8),
-                give_up_btn,
                 ft.Container(expand=True),
+                *prompt,
+                input_field,
+                feedback_txt,
                 ft.Row([
-                    ft.Text("GÕ CHÍNH XÁC TỪ ĐỂ MỞ KHÓA BỘ NHỚ", size=11, weight=ft.FontWeight.W_800, color=TEXT_GRAY)
-                ], alignment=ft.MainAxisAlignment.CENTER),
+                    nb_button("Nộp bài", on_click=on_submit, bgcolor=TEXT_DARK, color=TEXT_WHITE),
+                    give_up_btn,
+                ], alignment=ft.MainAxisAlignment.CENTER, wrap=True),
+                ft.Container(expand=True),
                 ft.Row([
                     ft.Text(f"SCORE: {score_str} | SEEN: {seen}", size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.START)
             ],
-            spacing=0,
+            spacing=10,
             alignment=ft.MainAxisAlignment.CENTER,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             expand=True,
@@ -510,7 +570,7 @@ def build_flashcard_view(
                             ft.IconButton(
                                 ft.Icons.MIC_ROUNDED,
                                 tooltip="Luyện phát âm qua Micro (AI Whisper)",
-                                on_click=lambda e: show_pronunciation_modal(card_container.page, word, ipa, on_speak),
+                                on_click=open_pronunciation,
                                 icon_color="#059669",
                                 icon_size=22
                             ),
@@ -521,6 +581,8 @@ def build_flashcard_view(
                 ], alignment=ft.MainAxisAlignment.START, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 ft.Container(height=8),
 
+                ft.Text(state["answer_result"], size=12, color="#166534", weight=ft.FontWeight.W_700,
+                        visible=bool(practice_meaning and state["answer_result"])),
                 ft.Column(meanings, spacing=8),
                 ft.Container(height=16),
 
@@ -563,6 +625,7 @@ def build_flashcard_view(
     # ── LOGIC LẬT THẺ ────────────────────────────────────────────────────────
     def flip_action():
         state["flipped"] = not state["flipped"]
+        state["input_focused"] = False
         if state["flipped"]:
             card_container.content = make_back()
             action_bar.visible = True
@@ -571,7 +634,7 @@ def build_flashcard_view(
                 state["flip_auto_spoken"] = True
                 _speak(word)
         else:
-            card_container.content = make_front_active() if score >= 3 else make_front_beginner()
+            card_container.content = make_front_active() if typing_card else make_front_beginner()
             action_bar.visible = False
         update_kbd_hint()
         try:
@@ -584,18 +647,17 @@ def build_flashcard_view(
     if flip_ref is not None:
         flip_ref["flip"] = flip_action
         flip_ref["is_flipped"] = lambda: state["flipped"]
-        flip_ref["can_flip_space"] = lambda: (score < 3 or state["flipped"])
+        flip_ref["can_flip_space"] = lambda: (not typing_card or state["flipped"])
         flip_ref["was_incorrect"] = lambda: state.get("was_incorrect", False)
         flip_ref["on_next"] = handle_next
 
     def on_card_click(e):
-        if score >= 3 and not state["flipped"]:
-            if not state.get("was_incorrect"):
-                return
+        if typing_card and not state["flipped"] and (practice_meaning or not state["was_incorrect"]):
+            return
         flip_action()
 
     card_container.on_click = on_card_click
-    card_container.content = make_front_active() if score >= 3 else make_front_beginner()
+    card_container.content = make_front_active() if typing_card else make_front_beginner()
 
     # ── ACTION BUTTONS (4 nút đánh giá SRS Neubrutalism) ──────────────────────
     action_buttons_row = ft.Row(
@@ -610,47 +672,35 @@ def build_flashcard_view(
     )
     action_bar.content = action_buttons_row
 
-    # ── GHI CHÚ PHÍM TẮT ĐỘNG ─────────────────────────────────────────────────
-    kbd_text_1 = ft.Text("Space", size=10, weight=ft.FontWeight.W_700, color=TEXT_DARK, font_family="monospace")
-    kbd_desc_1 = ft.Text("lật thẻ", size=11, color=TEXT_GRAY)
-    kbd_box_1 = ft.Container(content=kbd_text_1, bgcolor="#f3f4f6", border=mk_border(1, "#d1d5db"), padding=pad(h=6, v=2), border_radius=3)
+    kbd_hint = ft.Text(size=11, color=TEXT_GRAY, text_align=ft.TextAlign.CENTER)
 
-    kbd_text_2 = ft.Text("Enter", size=10, weight=ft.FontWeight.W_700, color=TEXT_DARK, font_family="monospace")
-    kbd_desc_2 = ft.Text("thẻ tiếp theo", size=11, color=TEXT_GRAY)
-    kbd_box_2 = ft.Container(content=kbd_text_2, bgcolor="#f3f4f6", border=mk_border(1, "#d1d5db"), padding=pad(h=6, v=2), border_radius=3)
+    async def on_keyboard(event):
+        actions = {"play": lambda: _speak(word)}
+        if state["flipped"]:
+            actions.update(flip=flip_action, next=handle_next)
+            if on_rate:
+                actions.update({rating: lambda r=rating: on_rate(r) for rating in RATINGS})
+        elif typing_card:
+            actions.update(focus_answer=state["answer_input"].focus, submit=state["submit_answer"],
+                           show_answer=state["reveal_answer"])
+        else:
+            actions["flip"] = flip_action
+        await dispatch_hotkey(event, hotkeys, actions, typing=state["input_focused"] and not state["flipped"])
 
-    kbd_hint = ft.Container(
-        content=ft.Row([
-            ft.Text("⌨", size=13, color=TEXT_GRAY),
-            kbd_box_1,
-            kbd_desc_1,
-            ft.Container(width=16),
-            kbd_box_2,
-            kbd_desc_2,
-        ], spacing=6, alignment=ft.MainAxisAlignment.CENTER, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        padding=pad(v=4),
-    )
+    if flip_ref is not None:
+        flip_ref["on_key"] = on_keyboard
 
     def update_kbd_hint():
         if state["flipped"]:
-            kbd_box_1.visible = True
-            kbd_text_1.value = "Space"
-            kbd_desc_1.value = "lật lại"
-            kbd_box_2.visible = True
-            kbd_text_2.value = "Enter"
-            kbd_desc_2.value = "thẻ tiếp theo"
-        elif score >= 3:
-            kbd_box_1.visible = False
-            kbd_desc_1.value = "Gõ từ và nhấn"
-            kbd_box_2.visible = True
-            kbd_text_2.value = "Enter"
-            kbd_desc_2.value = "để nộp bài"
+            hints = {"flip": "lật lại", "next": "thẻ tiếp theo"}
+        elif typing_card:
+            hints = {"focus_answer": "nhập đáp án", "submit": "nộp bài", "show_answer": "xem đáp án"}
         else:
-            kbd_box_1.visible = True
-            kbd_text_1.value = "Space"
-            kbd_desc_1.value = "lật thẻ"
-            kbd_box_2.visible = False
-            kbd_desc_2.value = "hoặc chạm vào thẻ"
+            hints = {"flip": "lật thẻ"}
+        hints["play"] = "nghe phát âm"
+        kbd_hint.value = "  ·  ".join(f"{keys} {label}" for action, label in hints.items()
+                                     if (keys := hotkey_hint(hotkeys, action)))
+        kbd_hint.visible = bool(kbd_hint.value)
         try:
             if kbd_hint.page:
                 kbd_hint.update()
@@ -659,12 +709,8 @@ def build_flashcard_view(
 
     update_kbd_hint()
 
-    # ── AUTO-SPEAK KHI HIỆN THẺ MỚI (score < auto_speak_threshold) ───────────
-    # Dùng threading.Timer để delay nhẹ (~150ms) cho card kịp render trước khi phát âm.
-    # Chỉ đọc ở mặt TRƯỚC cho chế độ sơ cấp (score < threshold).
-    if score < auto_speak_threshold:
-        import threading
-        threading.Timer(0.15, lambda: _speak(word)).start()
+    if study_mode == "meaning_audio" or (study_mode == "review" and score < auto_speak_threshold):
+        _speak(word)
 
     return ft.Column(
         [card_container, ft.Container(height=16), action_bar, ft.Container(height=8), kbd_hint],

@@ -99,3 +99,11 @@
   - Cho phép đổi model/API key khi thử lại; không trộn nội dung mới với tiến trình cũ.
   - 48 tests; hướng dẫn và phạm vi: docs/pipeline-retry.md.
 </AI_PIPELINE_RETRY>
+
+<FLASHCARD_AUDIO_AND_VOCABULARY>
+  - Khi đổi thẻ, dừng âm thanh cũ và ưu tiên yêu cầu phát mới. Tải trước tối đa hai thẻ kế tiếp.
+  - Lưu tệp phát âm đã tải từ Edge-TTS trong cache/audio. Cài đặt hỗ trợ xóa tệp âm thanh và nhật ký ứng dụng.
+  - Kiểm tra chính tả danh sách từ bằng AI trước khi tạo câu hỏi. Dùng cách viết đã sửa trong bài học và khi thử lại bước lỗi.
+  - Thêm chế độ nhìn từ hoặc nghe phát âm rồi nhập nghĩa tiếng Việt cho bài học và học ngẫu nhiên.
+  - Thêm cài đặt phím tắt. Numpad 5 đưa con trỏ vào ô trả lời hoặc bắt đầu thu âm tùy loại câu hỏi.
+</FLASHCARD_AUDIO_AND_VOCABULARY>

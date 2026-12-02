@@ -1,5 +1,6 @@
 """Choose a random vocabulary practice session."""
 import flet as ft
+from components.flashcard import flashcard_mode_picker
 from components.theme import (
     BG_PAGE, BG_WHITE, BG_SIDEBAR, TEXT_DARK, TEXT_GRAY, TEXT_WHITE,
     CLR_GREEN, CLR_BLUE, CLR_YELLOW, CLR_RED, SHADOW_SM, SHADOW_MD, SHADOW_LG,
@@ -10,7 +11,9 @@ from database import get_total_vocab_count
 
 def build_random_screen(page: ft.Page, on_start_session) -> ft.Control:
     total = get_total_vocab_count()
+    with_meaning = get_total_vocab_count(require_vietnamese=True)
     error_ref = ft.Text("", color="#991b1b", weight=ft.FontWeight.W_700, size=13)
+    mode = flashcard_mode_picker()
 
     n_field = ft.TextField(
         hint_text="Nhập số...",
@@ -37,8 +40,10 @@ def build_random_screen(page: ft.Page, on_start_session) -> ft.Control:
                 raise ValueError("Số phải lớn hơn 0")
             if n > total:
                 raise ValueError(f"Chỉ có {total} từ trong kho")
+            if mode.value != "review" and n > with_meaning:
+                raise ValueError(f"Có {with_meaning} từ đã lưu nghĩa tiếng Việt.")
             
-            on_start_session("random_flashcard", n)
+            on_start_session("random_flashcard", n, study_mode=mode.value or "review")
         except ValueError as ex:
             error_ref.value = str(ex)
         page.update()
@@ -55,6 +60,8 @@ def build_random_screen(page: ft.Page, on_start_session) -> ft.Control:
                         ft.Container(height=6),
                         ft.Text(f"Tổng kho hiện có: {total} từ", size=13, color=TEXT_GRAY),
                         ft.Container(height=20),
+                        mode,
+                        ft.Container(height=12),
                         n_field,
                         ft.Container(height=6),
                         error_ref,

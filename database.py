@@ -222,24 +222,29 @@ def get_vocab_by_id(vocab_id: int) -> dict | None:
         conn.close()
 
 
-def get_random_vocab(n: int) -> list[dict]:
+_HAS_VIETNAMESE_MEANING = "WHERE COALESCE(NULLIF(TRIM(definition_vi_simple), ''), NULLIF(TRIM(definition_vi), '')) IS NOT NULL"
+
+
+def get_random_vocab(n: int, *, require_vietnamese: bool = False) -> list[dict]:
     """Chọn ngẫu nhiên n từ vựng từ DB (dùng cho màn hình Học ngẫu nhiên)."""
     if n <= 0:
         return []
     conn = get_connection()
     try:
+        condition = _HAS_VIETNAMESE_MEANING if require_vietnamese else ""
         rows = conn.execute(
-            "SELECT * FROM Vocab ORDER BY RANDOM() LIMIT ?", (n,)
+            f"SELECT * FROM Vocab {condition} ORDER BY RANDOM() LIMIT ?", (n,)
         ).fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
 
 
-def get_total_vocab_count() -> int:
+def get_total_vocab_count(*, require_vietnamese: bool = False) -> int:
     conn = get_connection()
     try:
-        count = conn.execute("SELECT COUNT(*) FROM Vocab").fetchone()[0]
+        condition = _HAS_VIETNAMESE_MEANING if require_vietnamese else ""
+        count = conn.execute(f"SELECT COUNT(*) FROM Vocab {condition}").fetchone()[0]
         return count
     finally:
         conn.close()

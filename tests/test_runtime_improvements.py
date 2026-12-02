@@ -1,12 +1,21 @@
+import asyncio
+import logging
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import flet as ft
 import audio_processor as audio
 import lesson_pipeline as pipeline
+import logger as app_logger
 import main
+from components.quiz_renderer import build_quiz_view
+from hotkeys import event_binding, load_hotkeys, parse_hotkeys
 
 
 def walk(control):
@@ -21,6 +30,57 @@ def walk(control):
 def button(root, label):
     return next(c for c in walk(root) if isinstance(c, ft.Container) and c.on_click and
                 any(isinstance(t, ft.Text) and label in (t.value or '') for t in walk(c)))
+
+
+class LogCleanupTests(unittest.TestCase):
+    def test_cleanup_preserves_active_logger_and_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app_logger, 'LOGS_DIR', Path(folder)), patch.object(app_logger, '_memory_handler') as memory:
+            active = Path(folder) / 'app.log'
+            backup = Path(folder) / 'app.log.1'
+            unrelated = Path(folder) / 'notes.txt'
+            backup.write_text('old backup')
+            unrelated.write_text('keep')
+            app_logger.append_diagnostic_log('raw_ai_responses_test.txt', 'old response')
+            handler = RotatingFileHandler(active, encoding='utf-8')
+            root = logging.getLogger()
+            root.addHandler(handler)
+            try:
+                handler.emit(logging.makeLogRecord({'msg': 'old active log'}))
+                self.assertEqual(app_logger.clear_saved_logs(), (3, 0))
+                self.assertEqual(active.read_text(), '')
+                handler.emit(logging.makeLogRecord({'msg': 'new log'}))
+                self.assertEqual(active.read_text().strip(), 'new log')
+            finally:
+                root.removeHandler(handler)
+                handler.close()
+            self.assertEqual({path.name for path in Path(folder).iterdir()}, {'app.log', 'notes.txt'})
+            memory.clear.assert_called_once()
+
+
+class HotkeyTests(unittest.TestCase):
+    def test_custom_bindings_preserve_contextual_defaults_and_allow_disabling(self):
+        values = parse_hotkeys({"focus_answer": "  ctrl + k ", "play": ""})
+        self.assertEqual(values["focus_answer"], ("Ctrl+K",))
+        self.assertEqual(values["record"], ("Numpad 5",))
+        self.assertEqual(values["play"], ())
+        self.assertEqual(event_binding(SimpleNamespace(key="k", ctrl=True)), "Ctrl+K")
+        self.assertEqual(event_binding(SimpleNamespace(key="Numpad5")), "Numpad 5")
+        self.assertEqual(event_binding(SimpleNamespace(key="Clear")), "Numpad 5")
+        with self.assertRaisesRegex(ValueError, "Numpad 6"):
+            parse_hotkeys({"focus_answer": "numpad6"})
+
+    def test_configured_hotkey_starts_speech_question_recording(self):
+        actions = {}
+        keys = parse_hotkeys({"record": "F8"})
+        root = build_quiz_view({"type": "speech_verification", "target_text": "hello"},
+                               keyboard_ref=actions, hotkeys=keys)
+        record = button(root, 'BẮT ĐẦU NÓI')
+        with patch.object(ft.Control, 'update'), patch('threading.Thread') as thread:
+            asyncio.run(actions['on_key'](SimpleNamespace(key='Numpad5')))
+            thread.assert_not_called()
+            asyncio.run(actions['on_key'](SimpleNamespace(key='F8')))
+            thread.return_value.start.assert_called_once()
+            self.assertTrue(record.disabled)
 
 
 class ModelCacheTests(unittest.TestCase):
@@ -113,7 +173,7 @@ class PipelineTests(unittest.TestCase):
         def cards(**kwargs):
             stop.set()
             return []
-        with patch.object(pipeline, '_generate_one_question', return_value={'question': {}, 'updated_story': {}}), patch.object(pipeline, '_generate_challenge', return_value={}), patch.object(pipeline, '_generate_summary_story', return_value='story'), patch.object(pipeline, '_generate_all_flashcards', side_effect=cards):
+        with patch.object(pipeline, '_correct_vocabulary', return_value=['hello']), patch.object(pipeline, '_generate_one_question', return_value={'question': {}, 'updated_story': {}}), patch.object(pipeline, '_generate_challenge', return_value={}), patch.object(pipeline, '_generate_summary_story', return_value='story'), patch.object(pipeline, '_generate_all_flashcards', side_effect=cards):
             result = pipeline.run_lesson_pipeline([{'word': 'hello'}], 'story', num_questions=1, stop_event=stop, on_progress=events.append)
         self.assertFalse(result['success'])
         self.assertTrue(result['cancelled'])
@@ -121,6 +181,17 @@ class PipelineTests(unittest.TestCase):
 
 
 class PipelineViewTests(unittest.TestCase):
+    def test_settings_persists_changed_hotkeys_for_the_next_session(self):
+        page = Mock()
+        with patch.object(main, 'load_settings', return_value={}), patch.object(main, 'save_settings') as saved:
+            view = main.build_settings_screen(page)
+            shortcut = next(c for c in walk(view) if isinstance(c, ft.TextField) and c.label == 'Đưa con trỏ vào ô trả lời')
+            shortcut.value = 'F8'
+            button(view, 'LƯU PHÍM TẮT').on_click(None)
+            config = saved.call_args.args[0]
+            self.assertEqual(load_hotkeys(config)['focus_answer'], ('F8',))
+            self.assertEqual(load_hotkeys(config)['record'], ('Numpad 5',))
+
     def test_closing_dialog_does_not_pop_an_unrelated_notification(self):
         page = Mock()
         dialog, snackbar = ft.AlertDialog(open=True), ft.SnackBar(ft.Text('saved'), open=True)
@@ -139,6 +210,20 @@ class PipelineViewTests(unittest.TestCase):
         snackbar = page.show_dialog.call_args.args[0]
         self.assertIsInstance(snackbar, ft.SnackBar)
         self.assertIn('small', snackbar.content.value)
+
+    def test_settings_confirms_before_clearing_audio_cache(self):
+        page = Mock(data={'audio_player': Mock()})
+        with patch.object(main, 'load_settings', return_value={}), patch.object(ft.Control, 'update'), patch.object(main.tts_processor, 'clear_audio_cache', return_value=(2, 0)) as clear, patch('threading.Thread') as thread:
+            view = main.build_settings_screen(page)
+            button(view, 'XÓA CACHE ÂM THANH').on_click(None)
+            dialog = page.show_dialog.call_args.args[0]
+            self.assertIsInstance(dialog, ft.AlertDialog)
+            clear.assert_not_called()
+            dialog.actions[1].on_click(None)
+            thread.call_args.kwargs['target']()
+        clear.assert_called_once()
+        page.data['audio_player'].stop.assert_called_once()
+        self.assertIn('2 tệp', page.show_dialog.call_args.args[0].content.value)
 
     def test_old_worker_cannot_overwrite_new_run(self):
         page, lock = Mock(), Mock()

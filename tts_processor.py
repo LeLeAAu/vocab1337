@@ -5,12 +5,14 @@ Tích hợp Smart Caching và Native Windows MCI Audio Player (không giật lag
 """
 
 import os
-import time
 import ctypes
 import hashlib
 import asyncio
 import threading
 import subprocess
+import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 
 from logger import get_logger
 
@@ -27,7 +29,14 @@ from app_paths import get_app_dir
 
 # Thư mục cache âm thanh
 CACHE_DIR = str(get_app_dir() / "cache" / "audio")
-os.makedirs(CACHE_DIR, exist_ok=True)
+_cache_lock = threading.Lock()
+_cache_generation = 0
+_downloads = {}
+_prefetch_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="TTS-Prefetch")
+
+
+class _CacheCleared(Exception):
+    pass
 
 # Danh sách giọng đọc đề xuất (ưu tiên chuẩn Anh - Anh / British English)
 AVAILABLE_VOICES = [
@@ -46,8 +55,10 @@ DEFAULT_RATE = "+0%"
 
 # MCI Native Audio Player
 _mci = ctypes.windll.winmm.mciSendStringW if hasattr(ctypes, "windll") else None
-_audio_lock = threading.Lock()
+_audio_lock = threading.RLock()
 _alias_counter = 0
+_native_request = 0
+_sapi_process = None
 
 
 def _get_next_alias() -> str:
@@ -56,19 +67,30 @@ def _get_next_alias() -> str:
     return f"v1337_tts_{_alias_counter}"
 
 
-_current_alias = "v1337_tts_main"
+_current_alias = None
+
+
+def _stop_native_playback():
+    global _sapi_process, _current_alias
+    if _sapi_process is not None:
+        try:
+            _sapi_process.terminate()
+        except OSError:
+            pass
+        _sapi_process = None
+    if _mci and _current_alias:
+        _mci(f"stop {_current_alias}", None, 0, 0)
+        _mci(f"close {_current_alias}", None, 0, 0)
+        _current_alias = None
 
 
 def stop_audio():
-    """Dừng và giải phóng bất kỳ âm thanh nào đang phát."""
-    global _current_alias
-    if not _mci:
-        return
-    try:
-        _mci(f"stop {_current_alias}", None, 0, 0)
-        _mci(f"close {_current_alias}", None, 0, 0)
-    except Exception:
-        pass
+    """Dừng phát và vô hiệu hóa các yêu cầu phát cục bộ đang chờ."""
+    global _native_request
+    with _audio_lock:
+        _native_request += 1
+        _stop_native_playback()
+        return _native_request
 
 
 def _get_short_path(path: str) -> str:
@@ -94,15 +116,19 @@ def play_audio_file(file_path: str):
         return False
 
     with _audio_lock:
-        stop_audio()
-        _current_alias = _get_next_alias()
+        _stop_native_playback()
+        alias = _get_next_alias()
         abs_path = os.path.abspath(file_path)
         short_path = _get_short_path(abs_path)
-        open_cmd = f'open "{short_path}" type mpegvideo alias {_current_alias}'
+        open_cmd = f'open "{short_path}" type mpegvideo alias {alias}'
         res = _mci(open_cmd, None, 0, 0)
         if res == 0:
+            _current_alias = alias
             logger.debug("MCI mở thành công alias '%s'. Đang phát: %s", _current_alias, abs_path)
-            return _mci(f"play {_current_alias}", None, 0, 0) == 0
+            if _mci(f"play {_current_alias}", None, 0, 0) == 0:
+                return True
+            _stop_native_playback()
+            return False
         else:
             err_buf = ctypes.create_unicode_buffer(256)
             if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "winmm") and hasattr(ctypes.windll.winmm, "mciGetErrorStringW"):
@@ -122,29 +148,116 @@ def get_cache_path(text: str, voice: str, rate: str) -> str:
 
 async def _download_edge_tts(text: str, output_path: str, voice: str, rate: str):
     """Gọi Edge-TTS để tạo file mp3 chất lượng cao."""
-    communicate = edge_tts.Communicate(text, voice, rate=rate)
+    communicate = edge_tts.Communicate(text, voice, rate=rate, connect_timeout=5, receive_timeout=10)
     await communicate.save(output_path)
 
 
-def _sapi_fallback(text: str) -> bool:
+def _sapi_fallback(text: str, request: int) -> bool:
     """Fallback an toàn bằng SAPI nếu hoàn toàn không có mạng và file chưa cache."""
     if os.name != "nt":
         return False
-    logger.info("Kích hoạt SAPI SpVoice fallback cho: '%s'", (text or "")[:40])
+    global _sapi_process
+    process = None
     try:
-        safe_text = (text or "").replace("'", "''")
+        safe_text = text.replace("'", "''")
         ps_cmd = f"(New-Object -ComObject SAPI.SpVoice).Speak('{safe_text}')"
-        creationflags = 0x08000000 if os.name == "nt" else 0
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            creationflags=creationflags,
-            timeout=10,
-        )
-        return result.returncode == 0
+        with _audio_lock:
+            if request != _native_request:
+                return False
+            process = _sapi_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000,
+            )
+        return process.wait(timeout=10) == 0
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return False
     except Exception as e:
         logger.error("Lỗi SAPI SpVoice fallback: %s", e, exc_info=True)
         return False
+    finally:
+        with _audio_lock:
+            if _sapi_process is process:
+                _sapi_process = None
+
+
+def _audio_file_ready(path):
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 100
+    except FileNotFoundError:
+        return False
+
+
+def _get_or_download_audio(text, voice, rate, generation):
+    path = get_cache_path(text, voice, rate)
+    key = (generation, path)
+    with _cache_lock:
+        if generation != _cache_generation:
+            raise _CacheCleared()
+        if _audio_file_ready(path):
+            return path
+        pending = _downloads.get(key)
+        if pending is None:
+            download = _downloads[key] = Future()
+
+    if pending is not None:
+        return pending.result()
+
+    try:
+        if not EDGE_TTS_AVAILABLE:
+            raise RuntimeError("Chưa cài edge-tts để tạo âm thanh.")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=CACHE_DIR, prefix=".tts-", suffix=".tmp", delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            asyncio.run(_download_edge_tts(text, tmp_path, voice, rate))
+            if not _audio_file_ready(tmp_path):
+                raise RuntimeError("Dịch vụ đọc văn bản trả về âm thanh rỗng.")
+            with _cache_lock:
+                if generation != _cache_generation:
+                    raise _CacheCleared()
+                os.replace(tmp_path, path)
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+    except Exception as exc:
+        download.set_exception(exc)
+        raise
+    else:
+        download.set_result(path)
+        return path
+    finally:
+        with _cache_lock:
+            _downloads.pop(key, None)
+
+
+def prefetch(words, voice=DEFAULT_VOICE, rate=DEFAULT_RATE):
+    """Tải trước âm thanh cho các thẻ kế tiếp với tối đa hai tác vụ nền."""
+    with _cache_lock:
+        generation = _cache_generation
+    return [
+        _prefetch_workers.submit(_get_or_download_audio, word, voice, rate, generation)
+        for word in words if word and word.strip()
+    ]
+
+
+def clear_audio_cache() -> tuple[int, int]:
+    """Xóa bản âm thanh trên đĩa và ngăn tác vụ cũ ghi lại bộ đệm."""
+    global _cache_generation
+    removed = failed = 0
+    stop_audio()
+    with _cache_lock:
+        _cache_generation += 1
+        for pattern in ("*.mp3", "*.mp3.tmp_*"):
+            for path in Path(CACHE_DIR).glob(pattern):
+                try:
+                    path.unlink()
+                    removed += 1
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    failed += 1
+    return removed, failed
 
 
 def speak(text: str, voice: str = None, rate: str = None, on_error: callable = None, on_audio_ready: callable = None):
@@ -158,33 +271,27 @@ def speak(text: str, voice: str = None, rate: str = None, on_error: callable = N
     clean_text = text.strip()
     act_voice = voice or DEFAULT_VOICE
     act_rate = rate or DEFAULT_RATE
+    request = stop_audio() if on_audio_ready is None else None
+    with _cache_lock:
+        generation = _cache_generation
 
     def _worker():
-        target_file = get_cache_path(clean_text, act_voice, act_rate)
-        tmp_file = f"{target_file}.tmp_{os.getpid()}_{threading.get_ident()}"
         try:
-            if not (os.path.isfile(target_file) and os.path.getsize(target_file) > 100):
-                if not EDGE_TTS_AVAILABLE:
-                    raise RuntimeError("Chưa cài edge-tts để tạo âm thanh.")
-                asyncio.run(_download_edge_tts(clean_text, tmp_file, act_voice, act_rate))
-                if not os.path.isfile(tmp_file) or os.path.getsize(tmp_file) <= 100:
-                    raise RuntimeError("Dịch vụ đọc văn bản trả về âm thanh rỗng.")
-                os.replace(tmp_file, target_file)
+            target_file = _get_or_download_audio(clean_text, act_voice, act_rate, generation)
             if on_audio_ready:
                 on_audio_ready(target_file)
-            elif not play_audio_file(target_file):
-                raise RuntimeError("Không có trình phát âm thanh khả dụng.")
+            else:
+                with _audio_lock:
+                    if request == _native_request and not play_audio_file(target_file):
+                        raise RuntimeError("Không có trình phát âm thanh khả dụng.")
+        except _CacheCleared:
+            pass
         except Exception as exc:
-            logger.warning("Không thể đọc văn bản: %s", exc)
-            # Browser sessions need client playback, not a Windows-only fallback.
-            if on_audio_ready is None and _sapi_fallback(clean_text):
+            if request is not None and (request != _native_request or _sapi_fallback(clean_text, request)):
                 return
-            if on_error:
+            if request is None or request == _native_request:
+                logger.warning("Không thể đọc văn bản: %s", exc)
+            if on_error and (request is None or request == _native_request):
                 on_error(exc)
-        finally:
-            try:
-                os.remove(tmp_file)
-            except FileNotFoundError:
-                pass
 
     threading.Thread(target=_worker, daemon=True, name="TTS-Worker").start()

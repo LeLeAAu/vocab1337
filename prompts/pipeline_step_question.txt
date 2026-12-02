@@ -52,6 +52,7 @@ QUESTION DESIGN RULES
 2. The question must have exactly ONE defensible correct answer.
 3. Distractors must be plausible, realistic misunderstandings.
 4. The explanation must explicitly cite evidence and contextual reasoning from the story.
+5. Use the spellings from the vocabulary set when mentioning target terms, including when the story or notes spell them differently.
 
 ================================================================================
 QUESTION TYPES SCHEMA

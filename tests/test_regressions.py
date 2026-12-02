@@ -1,10 +1,11 @@
 """Regression checks that do not need a microphone, downloaded model or API key."""
+import asyncio
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import flet as ft
 from components.quiz_renderer import build_quiz_view
@@ -79,6 +80,13 @@ class LessonImportTests(unittest.TestCase):
         self.assertEqual(exported["definition_vi_simple"], "bơm")
         self.assertEqual(exported["definition_vi"], "Thiết bị dùng để di chuyển chất lỏng.")
 
+    def test_random_meaning_practice_samples_only_words_with_vietnamese_meanings(self):
+        database.upsert_vocab({"word": "blank", "definition_vi_simple": "   "})
+        database.upsert_vocab({"word": "pump", "definition_vi_simple": "máy bơm"})
+        database.upsert_vocab({"word": "sky", "definition_vi": "bầu trời"})
+        self.assertEqual(database.get_total_vocab_count(require_vietnamese=True), 2)
+        self.assertEqual({word["word"] for word in database.get_random_vocab(3, require_vietnamese=True)}, {"pump", "sky"})
+
 
 class FlashcardDefinitionTests(unittest.TestCase):
     def visible_text(self, control):
@@ -117,7 +125,7 @@ class FlashcardDefinitionTests(unittest.TestCase):
         view = build_flashcard_view(vocab, score=3, flip_ref=flip)
         answer = next(control for control in view.controls[0].content.controls if isinstance(control, ft.TextField))
         answer.value = "pump"
-        answer.on_submit(None)
+        asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
         self.assertTrue(flip["is_flipped"]())
         texts = {text.value: text for text in self.visible_text(view)}
         self.assertNotIn(vocab["definition_minimal_en"], "\n".join(texts))
@@ -141,6 +149,33 @@ class FlashcardDefinitionTests(unittest.TestCase):
         texts = [text.value for text in self.visible_text(view)]
         self.assertEqual([text for text in texts if "máy bơm" in text], ["Nghĩa VN: máy bơm"])
         self.assertNotIn(vocab["definition_short_en"], "\n".join(texts))
+
+    def test_meaning_card_accepts_stored_variant_and_preserves_vietnamese_accents(self):
+        vocab = {"word": "pump", "definition_vi_simple": "máy bơm / bơm",
+                 "definition_vi": "Thiết bị đưa chất lỏng đi."}
+        flip = {}
+        view = build_flashcard_view(vocab, study_mode="meaning_text", flip_ref=flip)
+        texts = [text.value for text in self.visible_text(view)]
+        self.assertIn("pump", texts)
+        self.assertNotIn(vocab["definition_vi_simple"], texts)
+        answer = next(c for c in view.controls[0].content.controls if isinstance(c, ft.TextField))
+        answer.value = "may bom"
+        asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+        self.assertFalse(flip["is_flipped"]())
+        answer.value = " MA\u0301Y   BƠM! "
+        asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+        self.assertTrue(flip["is_flipped"]())
+        self.assertIn("✓ Chính xác!", [text.value for text in self.visible_text(view)])
+
+    def test_listening_card_hides_word_and_numpad_five_focuses_answer(self):
+        flip, speak = {}, Mock()
+        view = build_flashcard_view({"word": "pump", "definition_vi_simple": "máy bơm"},
+                                    score=4, study_mode="meaning_audio", on_speak=speak, flip_ref=flip)
+        speak.assert_called_once_with("pump")
+        self.assertNotIn("pump", [text.value for text in self.visible_text(view)])
+        with patch.object(ft.TextField, "focus", new_callable=AsyncMock) as focus:
+            asyncio.run(flip["on_key"](SimpleNamespace(key="Numpad 5")))
+        focus.assert_awaited_once()
 
 
 class PronunciationTests(unittest.TestCase):

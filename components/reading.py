@@ -29,6 +29,7 @@ def build_reading_view(
     on_complete: callable = None,
     on_speak: callable = None,
     page: ft.Page = None,
+    hotkeys: dict = None,
 ) -> ft.Control:
     """
     Tạo màn hình Đọc hiểu gồm có cốt truyện (Story) và hiển thị các câu hỏi tuần tự.
@@ -38,6 +39,7 @@ def build_reading_view(
     questions = lesson.get("questions", [])
 
     state = {"current_idx": 0, "current_passed": False, "correct_count": 0}
+    quiz_keyboard = {}
 
     # Không dùng expand=True để tránh collapse khi nằm trong Scrollable parent
     main_layout = ft.Column(spacing=20)
@@ -75,18 +77,34 @@ def build_reading_view(
         ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=0)
 
         modal_body = ft.Container(content=loading_col, padding=20, alignment=ft.Alignment(0, 0))
+        challenge_keyboard = {}
+        previous_keyboard = pg.on_keyboard_event
+
+        async def on_challenge_key(event):
+            if dlg.open and (handler := challenge_keyboard.get("on_key")):
+                await handler(event)
+
+        def restore_keyboard(e=None):
+            if pg.on_keyboard_event is on_challenge_key:
+                pg.on_keyboard_event = previous_keyboard
+
+        def close_challenge(e):
+            restore_keyboard()
+            close_dialog(dlg)
 
         dlg = ft.AlertDialog(
             modal=True,
+            on_dismiss=restore_keyboard,
             title=ft.Row([
                 ft.Row([
                     ft.Text("⚡", size=20),
                     ft.Text("THỬ THÁCH AI NGẪU NHIÊN", size=16, weight=ft.FontWeight.W_900, color=TEXT_DARK),
                 ], spacing=6),
-                ft.IconButton(ft.Icons.CLOSE, on_click=lambda e: close_dialog(dlg), icon_color=TEXT_DARK),
+                ft.IconButton(ft.Icons.CLOSE, on_click=close_challenge, icon_color=TEXT_DARK),
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             content=ft.Container(content=modal_body, width=580),
         )
+        pg.on_keyboard_event = on_challenge_key
         pg.show_dialog(dlg)
 
         def worker():
@@ -97,7 +115,8 @@ def build_reading_view(
                 def on_challenge_answer(passed, exp):
                     pass
 
-                quiz_ctrl = build_quiz_view(new_q, on_answer=on_challenge_answer, on_speak=on_speak)
+                quiz_ctrl = build_quiz_view(new_q, on_answer=on_challenge_answer, on_speak=on_speak,
+                                            keyboard_ref=challenge_keyboard, hotkeys=hotkeys)
                 modal_body.content = quiz_ctrl
             except Exception as err:
                 logger.error("Lỗi khi sinh thử thách AI trong màn hình Reading: %s", err, exc_info=True)
@@ -173,6 +192,7 @@ def build_reading_view(
 
     def load_question(idx, first_load=False):
         if idx >= len(questions):
+            quiz_keyboard.clear()
             if on_complete:
                 try:
                     on_complete(state["correct_count"], len(questions))
@@ -247,7 +267,8 @@ def build_reading_view(
             except Exception:
                 pass
 
-        quiz_container.content = build_quiz_view(q_data, on_answer=on_answer_callback, on_speak=on_speak)
+        quiz_container.content = build_quiz_view(q_data, on_answer=on_answer_callback, on_speak=on_speak,
+                                                  keyboard_ref=quiz_keyboard, hotkeys=hotkeys)
         if not first_load:
             try:
                 quiz_container.update()
@@ -263,6 +284,13 @@ def build_reading_view(
 
     next_btn = nb_button("Tiếp theo", icon="➔", on_click=go_next)
     nav_container.content = ft.Row([next_btn], alignment=ft.MainAxisAlignment.END)
+
+    async def on_keyboard(event):
+        if handler := quiz_keyboard.get("on_key"):
+            await handler(event, on_next=lambda: go_next(None))
+
+    if page is not None:
+        page.on_keyboard_event = on_keyboard
 
     if questions:
         load_question(0, first_load=True)

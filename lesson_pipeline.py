@@ -3,6 +3,7 @@ lesson_pipeline.py — Vocab1337
 Pipeline sinh câu hỏi + flashcard tuần tự qua AI theo kiến trúc Story State Bible.
 
 Luồng hoạt động (13 bước):
+  Chuẩn bị  : Sửa lỗi chính tả trong danh sách từ vựng.
   Step 1→10 : Sinh từng câu hỏi một với Narrative Taxonomy & Cognitive Skill Rotation,
               mỗi bước cập nhật Story Bible State JSON (characters, events, mysteries...).
   Step 11   : Sinh 1 câu hỏi Final Evaluation (Master Challenge) tổng hợp toàn bộ manh mối.
@@ -23,10 +24,9 @@ import threading
 import time
 import urllib.request
 import urllib.error
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from logger import get_logger
+from logger import append_diagnostic_log, get_logger
 
 logger = get_logger("pipeline")
 
@@ -255,9 +255,6 @@ def _call_openai(user_prompt: str, system_prompt: str, model: str, api_key: str,
         raise ValueError(f"OpenAI API Lỗi ({err.code}): {msg}")
 
 
-LOGS_DIR = Path(__file__).parent / "logs"
-
-
 def _log_ai_raw_response(
     provider: str,
     model: str,
@@ -268,12 +265,10 @@ def _log_ai_raw_response(
 ):
     """Ghi lại 100% nội dung phản hồi thô của AI vào file log chi tiết để người dùng dễ kiểm tra/debug."""
     try:
-        LOGS_DIR.mkdir(parents=True, exist_ok=True)
         from datetime import datetime
         now_dt = datetime.now()
         date_str = now_dt.strftime("%Y-%m-%d")
         time_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-        log_file = LOGS_DIR / f"raw_ai_responses_{date_str}.txt"
 
         status_tag = f"ERROR ({error_msg})" if is_error else "SUCCESS"
         divider = "=" * 80
@@ -285,8 +280,7 @@ def _log_ai_raw_response(
             f"{raw_content}\n"
             f"{divider}\n"
         )
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(entry)
+        append_diagnostic_log(f"raw_ai_responses_{date_str}.txt", entry)
 
         if is_error:
             logger.warning("[Pipeline AI Error] Stage '%s' (%s/%s): %s", stage_name, provider, model, error_msg)
@@ -1369,12 +1363,35 @@ def _generate_all_flashcards(
 # ── HÀM CHÍNH: RUN LESSON PIPELINE ───────────────────────────────────────────
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _correct_vocabulary(words, seed_story, user_notes, provider, model, api_key, timeout, stop_event):
+    if not words:
+        return []
+    prompt = _fill(
+        _load_prompt("pipeline_vocabulary_spelling.txt"),
+        words=json.dumps(words, ensure_ascii=False), seed_story=seed_story, user_notes=user_notes,
+    )
+    content = _call_ai(prompt, "You proofread English vocabulary and return JSON only.",
+                       provider, model, api_key, timeout, stop_event=stop_event)
+    data = _parse_json(content, stage_name="Vocabulary spelling", provider=provider, model=model)
+    items = data.get("corrections") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) != len(words):
+        raise ValueError("AI phải trả về một kết quả kiểm tra chính tả cho mỗi mục từ vựng.")
+    corrected = []
+    for word, item in zip(words, items):
+        term = item.get("corrected") if isinstance(item, dict) else None
+        if (not isinstance(term, str) or not term.strip() or len(term.strip().splitlines()) != 1
+                or item.get("original") != word):
+            raise ValueError("Kết quả kiểm tra chính tả không khớp với danh sách từ vựng đã nhập.")
+        corrected.append(term.strip())
+    return corrected
+
+
 def _prepare_checkpoint(inputs: dict, resume_from=None) -> dict:
     if resume_from is None:
         return {
             "version": 1, "inputs": deepcopy(inputs), "questions": [],
             "story_state": initial_story_state(inputs["seed_story"]),
-            "challenge": None, "summary_story": None, "flashcards": {},
+            "challenge": None, "summary_story": None, "flashcards": {}, "corrected_words": None,
         }
     if not isinstance(resume_from, dict) or not {
         "version", "inputs", "questions", "story_state", "challenge", "summary_story", "flashcards"
@@ -1384,6 +1401,9 @@ def _prepare_checkpoint(inputs: dict, resume_from=None) -> dict:
     if saved.get("version") != 1 or saved.get("inputs") != inputs:
         raise ValueError("Nội dung bài học đã thay đổi. Hãy chọn Làm lại từ đầu.")
     questions, cards = saved.get("questions"), saved.get("flashcards")
+    # Older snapshots already containing generated content used the original vocabulary.
+    default_words = [v["word"] for v in inputs["vocab_list"]] if questions or saved["challenge"] is not None else None
+    corrected = saved.setdefault("corrected_words", default_words)
     if (not isinstance(questions, list) or len(questions) > inputs["num_questions"]
             or any(not isinstance(q, dict) for q in questions)
             or not isinstance(saved.get("story_state"), dict)
@@ -1394,6 +1414,10 @@ def _prepare_checkpoint(inputs: dict, resume_from=None) -> dict:
                 (len(questions) != inputs["num_questions"] or not isinstance(saved["challenge"], dict)))
             or (saved.get("summary_story") is not None and
                 (saved.get("challenge") is None or not isinstance(saved["summary_story"], str)))
+            or (corrected is None and default_words is not None)
+            or (corrected is not None and (not isinstance(corrected, list)
+                or len(corrected) != len(inputs["vocab_list"])
+                or any(not isinstance(word, str) or not word.strip() for word in corrected)))
             or (cards and saved.get("summary_story") is None)):
         raise ValueError("Tiến trình được giữ lại không hợp lệ. Hãy chọn Làm lại từ đầu.")
     return saved
@@ -1430,7 +1454,7 @@ def run_lesson_pipeline(
     except (TypeError, ValueError, AttributeError) as exc:
         return dict(success=False, error=str(exc), checkpoint=None, failed_step=0,
                     questions=[], story_state={}, summary_story="", vocab_with_examples=[])
-    step, label = 1, "Câu hỏi 1"
+    step, label = 0, "Kiểm tra chính tả từ vựng"
 
     def progress(number, text, status="running", **extra):
         if on_progress:
@@ -1465,6 +1489,21 @@ def run_lesson_pipeline(
 
     publish()
     try:
+        check_cancel()
+        original_words = [vocab["word"] for vocab in vocab_list]
+        if saved["corrected_words"] is None:
+            progress(step, "Đang kiểm tra chính tả từ vựng...")
+            corrected_words = _correct_vocabulary(
+                original_words, seed_story, user_notes, provider, model, api_key, timeout, stop_event,
+            )
+            check_cancel()
+            saved["corrected_words"] = corrected_words
+            publish()
+        corrected_words = saved["corrected_words"]
+        vocab_list = [dict(vocab, word=word) for vocab, word in zip(vocab_list, corrected_words)]
+        changes = [(before, after) for before, after in zip(original_words, corrected_words) if before != after]
+        progress(step, "✓ Đã kiểm tra chính tả từ vựng.", "step_done", word_corrections=changes)
+
         taxonomy = format_story_taxonomy(taxonomy_settings)
         for step in range(1, num_questions + 1):
             label = f"Câu hỏi {step}/{num_questions}"

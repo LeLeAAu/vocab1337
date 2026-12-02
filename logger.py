@@ -27,6 +27,7 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 APP_LOG_PATH = LOGS_DIR / "app.log"
 ERROR_LOG_PATH = LOGS_DIR / "error.log"
+_diagnostic_log_lock = threading.Lock()
 
 # Định dạng chuẩn dành cho file log và console
 LOG_FORMAT = "%(asctime)s | %(levelname)-7s | [%(name)s] [%(filename)s:%(lineno)d] [%(threadName)s] - %(message)s"
@@ -261,6 +262,47 @@ def get_memory_handler() -> Optional[MemoryLogHandler]:
 def get_logs_dir() -> Path:
     """Trả về đường dẫn tuyệt đối thư mục logs/."""
     return LOGS_DIR
+
+
+def append_diagnostic_log(filename: str, message: str):
+    with _diagnostic_log_lock:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOGS_DIR / filename).open("a", encoding="utf-8") as stream:
+            stream.write(message)
+
+
+def clear_saved_logs() -> tuple[int, int]:
+    """Dọn nhật ký ứng dụng trên đĩa và trong bộ nhớ, kể cả khi đang ghi log."""
+    cleared = failed = 0
+    handlers = {h.baseFilename: h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler)}
+    for path in (LOGS_DIR / "app.log", LOGS_DIR / "error.log"):
+        handler = handlers.get(str(path.absolute()))
+        try:
+            if handler:
+                with handler.lock:
+                    if handler.stream is not None:
+                        handler.flush()
+                        handler.stream.truncate(0)
+                        cleared += 1
+            elif path.exists():
+                path.write_text("", encoding="utf-8")
+                cleared += 1
+        except OSError:
+            failed += 1
+
+    with _diagnostic_log_lock:
+        for pattern in ("app.log.[0-9]*", "error.log.[0-9]*", "pipeline_*.txt", "raw_ai_responses_*.txt"):
+            for path in LOGS_DIR.glob(pattern):
+                try:
+                    path.unlink()
+                    cleared += 1
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    failed += 1
+    if _memory_handler is not None:
+        _memory_handler.clear()
+    return cleared, failed
 
 
 # ── Bắt lỗi tự động toàn cục (Global Exception Hooks) ─────────────────────────

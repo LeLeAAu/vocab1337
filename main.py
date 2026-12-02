@@ -16,7 +16,7 @@ from pathlib import Path
 from logger import (
     setup_logging, get_logger, set_log_level, get_current_log_level,
     get_memory_handler, get_logs_dir, install_exception_hooks,
-    log_system_diagnostics, clean_old_logs
+    log_system_diagnostics, clean_old_logs, append_diagnostic_log, clear_saved_logs,
 )
 
 logger = get_logger("main")
@@ -31,9 +31,11 @@ from database import (
     get_all_vocab_with_stats, apply_daily_score_decay,
 )
 from ingestion import load_lesson_from_dict
-from components.flashcard import build_flashcard_view
+from components.flashcard import FLASHCARD_MODES, build_flashcard_view, flashcard_mode_picker
 from components.reading import build_reading_view
 from components.audio_player import PageAudioPlayer
+import tts_processor
+from hotkeys import DEFAULT_HOTKEYS, HOTKEY_LABELS, event_binding, hotkey_hint, load_hotkeys, parse_hotkeys
 
 # ── Palette Neubrutalism ───────────────────────────────────────────────────────
 from components.theme import (
@@ -115,13 +117,12 @@ def copy_to_clipboard(page: ft.Page, text: str) -> bool:
     return success
 
 
-def speak_text(page: ft.Page, text: str, voice: str = None):
+def speak_text(page: ft.Page, text: str, voice: str = None, *, card=None):
     """
     Phát âm từ vựng bằng Edge-TTS (Microsoft Azure Neural Voice).
     Âm thanh được cache; Windows desktop dùng MCI/SAPI, web phát ở máy người dùng.
     Mặc định sử dụng chuẩn giọng Anh - Anh (en-GB-SoniaNeural).
     """
-    import tts_processor
     settings = load_settings()
     act_voice = voice or settings.get("tts_voice", tts_processor.DEFAULT_VOICE)
     rate = settings.get("tts_rate", tts_processor.DEFAULT_RATE)
@@ -134,10 +135,17 @@ def speak_text(page: ft.Page, text: str, voice: str = None):
             ))
             page.update()
 
-    if os.name == "nt" and not page.web:
-        tts_processor.speak(text, voice=act_voice, rate=rate, on_error=on_err)
-    else:
-        page.data["audio_player"].speak(text, voice=act_voice, rate=rate, on_error=on_err)
+    page.data["audio_player"].speak(text, voice=act_voice, rate=rate, on_error=on_err, card=card)
+
+
+def flashcard_speaker(page: ft.Page, vocab_list: list[dict], queue: list[int]):
+    settings = load_settings()
+    card = page.data["audio_player"].begin_card(
+        [vocab_list[i]["word"] for i in queue[1:3]],
+        settings.get("tts_voice") or tts_processor.DEFAULT_VOICE,
+        settings.get("tts_rate") or tts_processor.DEFAULT_RATE,
+    )
+    return lambda text: speak_text(page, text, card=card)
 
 
 def safe_close_dialog(page: ft.Page, dlg: ft.Control):
@@ -827,10 +835,11 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
     lessons_list = ft.Column(spacing=16, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def show_flashcard_mode_dialog(lesson_id: int):
-        """Hiện dialog cho phép user chọn chế độ Flashcard: Đảo thẻ hoặc Giữ nguyên thứ tự."""
+        mode = flashcard_mode_picker()
+
         def close_and_navigate(shuffle: bool):
             safe_close_dialog(page, dlg)
-            on_start_session("flashcard", lesson_id, shuffle=shuffle)
+            on_start_session("flashcard", lesson_id, shuffle=shuffle, study_mode=mode.value or "review")
 
         def on_shuffled(e):
             close_and_navigate(shuffle=True)
@@ -842,6 +851,8 @@ def build_lessons_screen(page: ft.Page, on_start_session, on_edit_lesson) -> ft.
             modal=True,
             title=ft.Text("CHỌN CHẾ ĐỘ FLASHCARD", size=16, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             content=ft.Column([
+                mode,
+                ft.Container(height=8),
                 ft.Text("Bạn muốn học Flashcard theo thứ tự nào?", size=13, color=TEXT_GRAY),
                 ft.Container(height=20),
                 ft.Row([
@@ -2060,8 +2071,6 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     # ── Log box ───────────────────────────────────────────────────────────────
     pl_log_col = ft.Column(spacing=3, scroll=ft.ScrollMode.AUTO, expand=True)
 
-    LOGS_DIR_PL = get_app_dir() / "logs"
-
     def _add_log(msg: str, level: str = "INFO"):
         now_str = datetime.now().strftime("%H:%M:%S")
         color_map = {
@@ -2095,10 +2104,8 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
 
         # Ghi file log pipeline riêng
         try:
-            LOGS_DIR_PL.mkdir(parents=True, exist_ok=True)
             now_dt = datetime.now()
-            with open(LOGS_DIR_PL / f"pipeline_{now_dt.strftime('%Y-%m-%d')}.txt", "a", encoding="utf-8") as f:
-                f.write(f"[{now_dt.strftime('%Y-%m-%d %H:%M:%S')}] [{level}] {msg}\n")
+            append_diagnostic_log(f"pipeline_{now_dt:%Y-%m-%d}.txt", f"[{now_dt:%Y-%m-%d %H:%M:%S}] [{level}] {msg}\n")
         except Exception:
             pass
 
@@ -2121,6 +2128,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     pl_retry_btn.visible = pl_restart_btn.visible = False
     pl_resume_note = ft.Text("", size=12, color=TEXT_GRAY, visible=False)
     pl_failure_detail = ft.Text("", size=12, color="#991b1b", visible=False)
+    pl_spelling_note = ft.Text("", size=12, color=TEXT_GRAY, visible=False)
     pl_cancel_btn = nb_button("✕ Hủy", bgcolor=CLR_RED, color=TEXT_DARK)
     pl_cancel_btn.visible = False
     pl_save_btn   = nb_button("💾 Lưu bài học vào DB", bgcolor=CLR_GREEN, color=TEXT_DARK)
@@ -2132,6 +2140,12 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
         total  = info.get("total", current_total_steps[0])
         label  = info.get("label", "")
         status = info.get("status", "running")
+
+        if changes := info.get("word_corrections"):
+            replacements = ", ".join(f"{before} → {after}" for before, after in changes)
+            pl_spelling_note.value = f"AI đã sửa chính tả cho các mục {replacements}"
+            pl_spelling_note.visible = True
+            pl_spelling_note.update()
 
         if total > 0 and step > 0:
             fraction = 1 if status in ("done", "step_done") else info.get("sub_progress", 0)
@@ -2278,6 +2292,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
         pl_retry_btn.visible = pl_restart_btn.visible = False
         pl_resume_note.visible = False
         pl_failure_detail.visible = False
+        pl_spelling_note.visible = False
         pl_progress_bar.value = 0
         pl_step_label.value = "Đang tiếp tục từ phần bị lỗi..." if resume_from else "Đang khởi động..."
         pl_step_label.color = TEXT_GRAY
@@ -2472,6 +2487,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
                 ft.Container(height=8),
                 pl_progress_bar,
                 pl_failure_detail,
+                pl_spelling_note,
                 ft.Row([pl_retry_btn, pl_restart_btn], spacing=10, wrap=True),
                 pl_resume_note,
             ], spacing=8),
@@ -2942,6 +2958,91 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
         page.show_dialog(ft.SnackBar(ft.Text(f"✓ Đã dọn dẹp {deleted} tệp log cũ quá 14 ngày."), bgcolor="#166534"))
         page.update()
 
+    def confirm_cleanup(title, detail, cleanup):
+        def confirm(e):
+            safe_close_dialog(page, dialog)
+
+            def worker():
+                try:
+                    cleared, failed = cleanup()
+                    message = f"Đã dọn {cleared} tệp."
+                    if failed:
+                        message += f" Có {failed} tệp chưa dọn được."
+                except OSError as exc:
+                    failed = 1
+                    message = f"Không thể dọn dữ liệu: {exc}"
+                page.show_dialog(ft.SnackBar(ft.Text(message), bgcolor="#991b1b" if failed else "#166534"))
+
+            threading.Thread(target=worker, daemon=True, name="StorageCleanup").start()
+
+        dialog = ft.AlertDialog(
+            title=ft.Text(title), content=ft.Text(detail),
+            actions=[
+                ft.TextButton("Hủy", on_click=lambda e: safe_close_dialog(page, dialog)),
+                ft.TextButton("Xóa", on_click=confirm),
+            ],
+        )
+        page.show_dialog(dialog)
+
+    def clear_audio_files():
+        page.data["audio_player"].stop()
+        return tts_processor.clear_audio_cache()
+
+    storage_card = nb_card(ft.Column([
+        ft.Text("DỮ LIỆU TẠM", size=12, weight=ft.FontWeight.W_700, color=TEXT_GRAY),
+        ft.Row([
+            nb_button("Xóa cache âm thanh", on_click=lambda e: confirm_cleanup(
+                "Xóa cache âm thanh?",
+                "Các bản phát âm đã lưu sẽ được tải lại khi cần nghe.",
+                clear_audio_files,
+            )),
+            nb_button("Xóa nhật ký", on_click=lambda e: confirm_cleanup(
+                "Xóa nhật ký?", "Xóa lịch sử nhật ký ứng dụng và nhật ký tạo bài học AI.", clear_saved_logs,
+            )),
+        ], wrap=True),
+    ], spacing=12), shadow_size="sm")
+
+    bindings = load_hotkeys(settings)
+    shortcut_fields = {
+        action: ft.TextField(label=label, value=", ".join(bindings[action]), dense=True,
+                             col={"xs": 12, "md": 6}, border_color=TEXT_DARK, border_radius=0)
+        for action, label in HOTKEY_LABELS.items()
+    }
+    shortcut_status = ft.Text(size=12, visible=False)
+
+    def save_shortcuts(e=None):
+        try:
+            parsed = parse_hotkeys({action: field.value or "" for action, field in shortcut_fields.items()})
+        except ValueError as exc:
+            shortcut_status.value = str(exc)
+            shortcut_status.color = "#991b1b"
+        else:
+            settings["hotkeys"] = {action: list(keys) for action, keys in parsed.items()}
+            save_settings(settings)
+            for action, field in shortcut_fields.items():
+                field.value = ", ".join(parsed[action])
+            shortcut_status.value = "Đã lưu phím tắt."
+            shortcut_status.color = "#166534"
+        shortcut_status.visible = True
+        page.update()
+
+    def reset_shortcuts(e=None):
+        for action, field in shortcut_fields.items():
+            field.value = ", ".join(DEFAULT_HOTKEYS[action])
+        save_shortcuts()
+
+    shortcuts_card = nb_card(ft.Column([
+        ft.Text("PHÍM TẮT", size=12, weight=ft.FontWeight.W_700, color=TEXT_GRAY),
+        ft.Text("Nhập tên phím như Numpad 5 hoặc Ctrl+K. Dùng dấu phẩy để thêm phím, hoặc để trống để tắt. "
+                "Dùng tổ hợp phím hoặc phím chức năng cho thao tác khi đang gõ.", size=12, color=TEXT_GRAY),
+        ft.ResponsiveRow(list(shortcut_fields.values()), spacing=12, run_spacing=12),
+        ft.Row([
+            nb_button("Lưu phím tắt", on_click=save_shortcuts, bgcolor=TEXT_DARK, color=TEXT_WHITE),
+            nb_button("Khôi phục mặc định", on_click=reset_shortcuts),
+        ], wrap=True),
+        shortcut_status,
+    ], spacing=12), shadow_size="sm")
+
     logs_dir_path = get_logs_dir()
 
     logging_card = nb_card(
@@ -2988,6 +3089,10 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
             ft.Container(height=24),
             ai_provider_card,
             ft.Container(height=24),
+            shortcuts_card,
+            ft.Container(height=24),
+            storage_card,
+            ft.Container(height=24),
             logging_card,
         ],
         spacing=0, expand=True, scroll=ft.ScrollMode.AUTO,
@@ -2998,9 +3103,19 @@ def build_settings_screen(page: ft.Page) -> ft.Control:
 # ── ACTIVE LEARNING SESSIONS ──────────────────────────────────────────────────
 # ══════════════════════════════════════════════════════════════════════════════
 
-def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool = True) -> ft.Control:
+def bind_flashcard_keyboard(page: ft.Page, card_actions: dict):
+    async def on_keyboard(event):
+        if handler := card_actions.get("on_key"):
+            await handler(event)
+
+    page.on_keyboard_event = on_keyboard
+
+
+def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool = True,
+                            study_mode: str = "review") -> ft.Control:
     """Màn hình chạy phiên học Flashcard của 1 bài học."""
     lesson = get_lesson_by_id(lesson_id)
+    hotkeys = load_hotkeys(load_settings())
     try:
         vocab_ids = json.loads(lesson.get("vocab_ids") or "[]") if lesson else []
     except Exception:
@@ -3010,7 +3125,8 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
     vocab_list = []
     for vid in vocab_ids:
         v = get_vocab_by_id(vid)
-        if v:
+        if v and (study_mode == "review" or (v.get("definition_vi_simple") or "").strip()
+                  or (v.get("definition_vi") or "").strip()):
             vocab_list.append(dict(v))
 
     # Đảo ngẫu nhiên thứ tự từ nếu shuffle=True
@@ -3067,7 +3183,7 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
     exit_btn = nb_button("Thoát phiên học", on_click=lambda e: _exit_session())
 
     header_row = ft.Row([
-        ft.Column([title_lbl, ft.Text("Thẻ học từ vựng Spaced Repetition", size=12, color=TEXT_GRAY)], spacing=2),
+        ft.Column([title_lbl, ft.Text(FLASHCARD_MODES[study_mode], size=12, color=TEXT_GRAY)], spacing=2),
         ft.Container(expand=True),
         exit_btn
     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
@@ -3095,6 +3211,8 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
         
         if not state["queue"]:
             # Hoàn thành phiên học!
+            flip_ref.clear()
+            page.data["audio_player"].stop()
             show_finish_screen(first_load=first_load)
             return
 
@@ -3134,17 +3252,16 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
         def on_next_card():
             on_rate_callback("EASY")
 
-        flip_ref["on_next"] = on_next_card
-        flip_ref["on_rate"] = on_rate_callback
-
         card_area.content = build_flashcard_view(
             vocab=vocab_list[curr_idx],
             score=state["scores"][curr_idx],
             seen=state["seens"][curr_idx],
             on_rate=on_rate_callback,
-            on_speak=lambda text: speak_text(page, text),
+            on_speak=flashcard_speaker(page, vocab_list, state["queue"]),
             on_next=on_next_card,
             flip_ref=flip_ref,
+            study_mode=study_mode,
+            hotkeys=hotkeys,
         )
         if not first_load:
             card_area.update()
@@ -3163,50 +3280,22 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
         if not first_load:
             card_area.update()
 
-    # ── Keyboard shortcuts: Space = lật thẻ, Enter = thẻ tiếp theo, 1-4 = đánh giá ─────────────
-    def _on_keyboard(e: ft.KeyboardEvent):
-        key = e.key
-        if key == " ":
-            # Space → lật thẻ (chỉ lật khi score < 3 hoặc thẻ đã lật)
-            can_flip = flip_ref.get("can_flip_space")
-            if can_flip and not can_flip():
-                return
-            fn = flip_ref.get("flip")
-            if fn:
-                fn()
-        elif key == "Enter":
-            # Enter → chuyển thẻ tiếp theo (chỉ khi đã lật sang mặt sau)
-            is_flipped = flip_ref.get("is_flipped")
-            if is_flipped and is_flipped():
-                next_fn = flip_ref.get("on_next")
-                if next_fn:
-                    next_fn()
-        elif key in ["1", "2", "3", "4", "Numpad 1", "Numpad 2", "Numpad 3", "Numpad 4"]:
-            is_flipped = flip_ref.get("is_flipped")
-            if is_flipped and is_flipped():
-                rate_map = {
-                    "1": "FORGOT", "Numpad 1": "FORGOT",
-                    "2": "VAGUE",  "Numpad 2": "VAGUE",
-                    "3": "RECALL", "Numpad 3": "RECALL",
-                    "4": "EASY",   "Numpad 4": "EASY"
-                }
-                rate_fn = flip_ref.get("on_rate")
-                if rate_fn and key in rate_map:
-                    rate_fn(rate_map[key])
-
-    page.on_keyboard_event = _on_keyboard
+    bind_flashcard_keyboard(page, flip_ref)
 
     if vocab_list:
         show_next(first_load=True)
     else:
-        card_area.content = ft.Text("Bài học này chưa có từ vựng nào.", size=14, color=TEXT_GRAY)
+        message = ("Bài học này chưa có từ vựng nào." if study_mode == "review"
+                   else "Bài học này chưa có từ vựng có nghĩa tiếng Việt.")
+        card_area.content = ft.Text(message, size=14, color=TEXT_GRAY)
 
     return session_view
 
 
-def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Control:
+def build_random_flashcard_session(page: ft.Page, count: int, on_exit, study_mode: str = "review") -> ft.Control:
     """Phiên học Flashcard tạm thời với N từ ngẫu nhiên."""
-    vocab_list = get_random_vocab(count)
+    vocab_list = get_random_vocab(count, require_vietnamese=study_mode != "review")
+    hotkeys = load_hotkeys(load_settings())
 
     # Đảo thêm lần nữa để đảm bảo thứ tự hoàn toàn ngẫu nhiên
     random.shuffle(vocab_list)
@@ -3234,7 +3323,7 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
     exit_btn = nb_button("Thoát", on_click=lambda e: _exit_session())
 
     header_row = ft.Row([
-        ft.Column([title_lbl, ft.Text(f"Phiên học tạm thời với {len(vocab_list)} từ vựng ngẫu nhiên", size=12, color=TEXT_GRAY)], spacing=2),
+        ft.Column([title_lbl, ft.Text(f"{FLASHCARD_MODES[study_mode]} · {len(vocab_list)} từ", size=12, color=TEXT_GRAY)], spacing=2),
         ft.Container(expand=True),
         exit_btn
     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
@@ -3256,6 +3345,8 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
     def show_next(first_load=False):
         state["queue"] = [i for i in state["queue"] if not state["mastered"][i]]
         if not state["queue"]:
+            flip_ref.clear()
+            page.data["audio_player"].stop()
             show_finish_screen(first_load=first_load)
             return
 
@@ -3282,17 +3373,16 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
         def on_next_card():
             on_rate_callback("EASY")
 
-        flip_ref["on_next"] = on_next_card
-        flip_ref["on_rate"] = on_rate_callback
-
         card_area.content = build_flashcard_view(
             vocab=vocab_list[curr_idx],
             score=state["scores"][curr_idx],
             seen=state["seens"][curr_idx],
             on_rate=on_rate_callback,
-            on_speak=lambda text: speak_text(page, text),
+            on_speak=flashcard_speaker(page, vocab_list, state["queue"]),
             on_next=on_next_card,
             flip_ref=flip_ref,
+            study_mode=study_mode,
+            hotkeys=hotkeys,
         )
         if not first_load:
             card_area.update()
@@ -3311,38 +3401,7 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
         if not first_load:
             card_area.update()
 
-    # ── Keyboard shortcuts: Space = lật thẻ, Enter = thẻ tiếp theo, 1-4 = đánh giá ─────────────
-    def _on_keyboard(e: ft.KeyboardEvent):
-        key = e.key
-        if key == " ":
-            # Space → lật thẻ (chỉ lật khi score < 3 hoặc thẻ đã lật)
-            can_flip = flip_ref.get("can_flip_space")
-            if can_flip and not can_flip():
-                return
-            fn = flip_ref.get("flip")
-            if fn:
-                fn()
-        elif key == "Enter":
-            # Enter → chuyển thẻ tiếp theo (chỉ khi đã lật sang mặt sau)
-            is_flipped = flip_ref.get("is_flipped")
-            if is_flipped and is_flipped():
-                next_fn = flip_ref.get("on_next")
-                if next_fn:
-                    next_fn()
-        elif key in ["1", "2", "3", "4", "Numpad 1", "Numpad 2", "Numpad 3", "Numpad 4"]:
-            is_flipped = flip_ref.get("is_flipped")
-            if is_flipped and is_flipped():
-                rate_map = {
-                    "1": "FORGOT", "Numpad 1": "FORGOT",
-                    "2": "VAGUE",  "Numpad 2": "VAGUE",
-                    "3": "RECALL", "Numpad 3": "RECALL",
-                    "4": "EASY",   "Numpad 4": "EASY"
-                }
-                rate_fn = flip_ref.get("on_rate")
-                if rate_fn and key in rate_map:
-                    rate_fn(rate_map[key])
-
-    page.on_keyboard_event = _on_keyboard
+    bind_flashcard_keyboard(page, flip_ref)
 
     if vocab_list:
         show_next(first_load=True)
@@ -3793,8 +3852,14 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
         page.show_dialog(ft.SnackBar(ft.Text("✓ Đã lưu bài học thành công!"), bgcolor="#166534"))
         page.update()
 
+    editor_hotkeys = load_hotkeys(load_settings())
+    save_keys = editor_hotkeys["save_lesson"]
+    save_label = "Lưu thay đổi"
+    if shortcut := hotkey_hint(editor_hotkeys, "save_lesson"):
+        save_label += f" ({shortcut})"
+
     def on_keyboard_event(e):
-        if e.key.lower() == "s" and e.ctrl:
+        if event_binding(e) in save_keys:
             save_all()
 
     page.on_keyboard_event = on_keyboard_event
@@ -3844,7 +3909,7 @@ def build_lesson_editor(page: ft.Page, lesson_id: int, on_back) -> ft.Control:
             ft.Container(width=10),
             nb_button("🗑  Xóa bài học", on_click=confirm_delete_lesson, bgcolor=CLR_RED, color=TEXT_DARK),
             ft.Container(width=10),
-            nb_button("💾  Lưu thay đổi  (Ctrl+S)", on_click=save_all, bgcolor=TEXT_DARK, color=TEXT_WHITE),
+            nb_button(save_label, icon="💾", on_click=save_all, bgcolor=TEXT_DARK, color=TEXT_WHITE),
         ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
         shadow_size="sm", padding=pad(h=16, v=12),
     )
@@ -4023,7 +4088,8 @@ def build_reading_session(page: ft.Page, lesson_id: int, on_exit, shuffle: bool 
         lesson_dict,
         on_complete=on_reading_complete,
         on_speak=lambda text: speak_text(page, text),
-        page=page
+        page=page,
+        hotkeys=load_hotkeys(load_settings()),
     )
 
     return session_view
@@ -4120,6 +4186,7 @@ def main(page: ft.Page) -> None:
             return
 
         logger.info(f"Chuyển màn hình: {route}")
+        page.data["audio_player"].stop()
         state["route"] = route
         layout.controls[0] = make_sidebar(route)
 
@@ -4145,16 +4212,19 @@ def main(page: ft.Page) -> None:
         page.update()
 
     # Hàm bắt đầu session học tập (Flashcard / Reading)
-    def start_active_session(session_type: str, item_id: int, shuffle: bool = True):
+    def start_active_session(session_type: str, item_id: int, shuffle: bool = True, study_mode: str = "review"):
         page.on_keyboard_event = None
+        page.data["audio_player"].stop()
         logger.info(f"Bắt đầu phiên học: {session_type} (id={item_id}, shuffle={shuffle})")
         # Tắt sidebar tạm thời khi đang học để tối ưu không gian hiển thị
         if session_type == "flashcard":
-            content_area.content = build_flashcard_session(page, item_id, on_exit=lambda: navigate("lessons"), shuffle=shuffle)
+            content_area.content = build_flashcard_session(page, item_id, on_exit=lambda: navigate("lessons"),
+                                                           shuffle=shuffle, study_mode=study_mode)
         elif session_type == "reading":
             content_area.content = build_reading_session(page, item_id, on_exit=lambda: navigate("lessons"), shuffle=shuffle)
         elif session_type == "random_flashcard":
-            content_area.content = build_random_flashcard_session(page, item_id, on_exit=lambda: navigate("random"))
+            content_area.content = build_random_flashcard_session(page, item_id, on_exit=lambda: navigate("random"),
+                                                                  study_mode=study_mode)
         page.update()
 
     def open_lesson_editor(lesson_id: int):

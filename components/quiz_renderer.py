@@ -13,6 +13,7 @@ from .theme import (TEXT_DARK, TEXT_GRAY, TEXT_WHITE, BG_WHITE, CLR_GREEN, CLR_R
                     CLR_BLUE, CLR_YELLOW, SHADOW_SM, SHADOW_MD, SHADOW_LG,
                     mk_border, pad, nb_card, nb_button as themed_button)
 from logger import get_logger
+from hotkeys import DEFAULT_HOTKEYS, dispatch_hotkey, hotkey_hint
 
 logger = get_logger("quiz")
 
@@ -79,6 +80,8 @@ def build_quiz_view(
     question: dict,
     on_answer: callable = None,
     on_speak: callable = None,
+    keyboard_ref: dict = None,
+    hotkeys: dict = None,
 ) -> ft.Control:
     """
     Tạo Control hiển thị câu hỏi và nút nộp bài.
@@ -86,6 +89,7 @@ def build_quiz_view(
     Tự động áp dụng Golden Master Styling nếu là Final Evaluation Challenge.
     """
     raw_type = str(question.get("type", "single")).lower().strip()
+    hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
     if raw_type in ["multiple_choice_single", "mcq_single", "single_choice", "contextual_inference", "causal_reasoning", "semantic_distinction"]:
         q_type = "single"
     elif raw_type in ["multiple_choice_multiple", "multi_select", "multiple_select"]:
@@ -159,6 +163,8 @@ def build_quiz_view(
     }
 
     submit_fn = None
+    keyboard_actions = {"play": (lambda: on_speak(q_str)) if on_speak else None}
+    input_field = None
 
     # Lấy danh sách options an toàn
     raw_options = question.get("options", [])
@@ -551,6 +557,12 @@ def build_quiz_view(
             border_radius=0,
             text_style=ft.TextStyle(size=16, weight=ft.FontWeight.W_700, color=TEXT_DARK),
         )
+        input_field = inp_field
+        inp_field.on_focus = lambda e: user_state.update(input_focused=True)
+        inp_field.on_blur = lambda e: user_state.update(input_focused=False)
+        keyboard_actions["focus_answer"] = inp_field.focus
+        if shortcut := hotkey_hint(hotkeys, "focus_answer"):
+            inp_field.helper_text = f"{shortcut} để chọn ô trả lời"
         workspace.controls.append(inp_field)
 
         def submit_typing():
@@ -959,6 +971,10 @@ def build_quiz_view(
             threading.Thread(target=worker, daemon=True).start()
 
         rec_btn.on_click = on_record_click
+        keyboard_actions["record"] = lambda: on_record_click(None)
+        keyboard_actions["play"] = (lambda: on_speak(target_text)) if on_speak else None
+        if shortcut := hotkey_hint(hotkeys, "record"):
+            rec_btn.tooltip = f"{shortcut} để bắt đầu ghi âm"
 
         workspace.controls.append(ft.Container(height=8))
         workspace.controls.append(mic_status_row)
@@ -1042,7 +1058,7 @@ def build_quiz_view(
     )
 
     def handle_submit(e):
-        if submit_fn:
+        if submit_fn and not user_state["submitted"]:
             passed, exp = submit_fn()
             if passed is None:
                 page = btn_submit.page
@@ -1074,6 +1090,17 @@ def build_quiz_view(
                 on_answer(passed, exp)
 
     btn_submit.on_click = handle_submit
+    if input_field is not None and keyboard_ref is None and "Enter" in hotkeys.get("submit", ()):
+        input_field.on_submit = handle_submit
+    keyboard_actions["submit"] = lambda: handle_submit(None)
+
+    async def on_keyboard(event, on_next=None):
+        focused = user_state.get("input_focused", False)
+        actions = {"next": on_next, "play": keyboard_actions["play"]} if user_state["submitted"] else keyboard_actions
+        await dispatch_hotkey(event, hotkeys, actions, typing=focused and not user_state["submitted"])
+
+    if keyboard_ref is not None:
+        keyboard_ref["on_key"] = on_keyboard
 
     card_bg = MASTER_BG if is_master else BG_WHITE
     card_border = MASTER_BORDER if is_master else TEXT_DARK

@@ -1,0 +1,11 @@
+Proofread each English learning term in this JSON array:
+{words}
+
+Use this context only to resolve the intended term:
+Story: {seed_story}
+Notes: {user_notes}
+
+Correct clear spelling and typing errors, including inside multiword phrases. Keep a term exactly as entered if it is already valid or its intended spelling is uncertain. Preserve valid British and American spellings, inflections, capitalization, proper names, technical terms, and abbreviations. Do not translate, substitute a synonym, or rewrite for style.
+
+Return one JSON object in this format: {"corrections": [{"original": "recieve", "corrected": "receive"}]}
+Include exactly one entry for every input term, including unchanged terms, in input order. Copy each "original" exactly and put only the corrected term (or the unchanged original) in "corrected".

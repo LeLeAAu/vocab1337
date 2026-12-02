@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -70,7 +71,7 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().seen, 1)
 
     def test_legacy_score_seeds_confirmation_and_survives_mode_switches(self):
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             conn.execute("UPDATE Progress SET score = 6, status = 'mastered' WHERE vocab_id = ?", (self.ids[0],))
         self.choose("fsrs")
         card = self.fsrs_card()
@@ -83,7 +84,7 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().score, 6)
         self.choose("fsrs", self.now + timedelta(days=2))
         self.assertEqual(self.fsrs_card(), card)
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews").fetchone()[0], 0)
 
     def test_fsrs_replays_real_quick_reviews_and_applies_later_ones_once(self):
@@ -145,7 +146,7 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().due, self.now)
 
     def test_completed_quick_lesson_can_start_an_unscored_round(self):
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             conn.execute("UPDATE Progress SET score = 6, status = 'mastered' WHERE lesson_id = ?", (self.lesson_id,))
         page = Mock(data={"audio_player": Mock()})
         with patch.object(ft.Control, "update"):
@@ -215,7 +216,7 @@ class LessonReviewTests(unittest.TestCase):
         for _ in range(2):
             reviews.record_skip(self.lesson_id, self.ids[0], "omit", "recognition")
         self.assertEqual(self.progress(), before)
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews WHERE mode = 'skip'").fetchone()[0], 1)
 
     def test_old_session_cannot_recreate_progress_for_a_removed_word(self):
@@ -250,7 +251,7 @@ class LessonReviewTests(unittest.TestCase):
 
     def test_setting_applies_to_all_lessons_and_keeps_existing_review_states(self):
         second = ingestion.load_lesson_from_dict({"title": "Second", "vocab": [{"word": "alpha"}]})["lesson_id"]
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             # Simulate the per-lesson preference field left by an older app version.
             conn.execute("ALTER TABLE Lessons ADD COLUMN review_mode TEXT DEFAULT 'quick'")
             conn.execute("UPDATE Lessons SET review_mode = 'fsrs' WHERE id = ?", (second,))
@@ -283,7 +284,7 @@ class LessonReviewTests(unittest.TestCase):
 
     def test_correcting_a_wrong_answer_does_not_earn_a_second_grade(self):
         page = Mock(data={"audio_player": Mock()})
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             conn.execute("UPDATE Progress SET score = 2 WHERE vocab_id = ?", (self.ids[0],))
         with patch.object(ft.Control, "update"):
             session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
@@ -296,12 +297,12 @@ class LessonReviewTests(unittest.TestCase):
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
         self.assertEqual(self.progress().score, 1)
         self.assertEqual(self.progress().seen, 1)
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             self.assertEqual(conn.execute("SELECT rating FROM FlashcardReviews").fetchone()[0], "FORGOT")
 
     def test_deleting_lesson_cascades_to_review_history(self):
         self.choose("quick")
         self.rate(0, "first")
         database.delete_lesson(self.lesson_id)
-        with database.get_connection() as conn:
+        with closing(database.get_connection()) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM FlashcardReviews").fetchone()[0], 0)

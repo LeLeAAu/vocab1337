@@ -71,7 +71,7 @@ class AppUpdateTests(unittest.TestCase):
 
     def test_installed_and_portable_data_paths_are_separate(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             exe = root / "program" / "Vocab1337.exe"
             exe.parent.mkdir()
             with patch.multiple(app_paths.sys, platform="win32", executable=str(exe), frozen=True, create=True):

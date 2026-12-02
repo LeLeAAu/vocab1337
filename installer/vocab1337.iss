@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #error AppVersion must be supplied by the build script
+  #error "AppVersion must be supplied by the build script"
 #endif
 #define AppMutexName "Vocab1337.InstalledApp"
 

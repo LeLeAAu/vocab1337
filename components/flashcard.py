@@ -188,7 +188,6 @@ def build_flashcard_view(
     flip_ref: dict = None,     # dict mutable để expose flip_action ra ngoài: flip_ref["flip"] = flip_action
     study_mode: str = "review",
     hotkeys: dict = None,
-    on_first_answer: callable = None,
     on_save_meaning: callable = None,
     progress_label: str | None = None,
     next_label: str = "Bỏ qua",
@@ -237,20 +236,11 @@ def build_flashcard_view(
         "flipped": False,
         # True sau khi đã tự động đọc lần đầu khi lật thẻ này; reset về False khi chuyển thẻ mới
         "flip_auto_spoken": False,
-        "was_incorrect": False,
         "input_focused": False,
         "answer_input": None,
         "answer_result": "",
-        "first_answer": None,
-        "saved_review": None,
         "comparison_open": False,
     }
-
-    def record_first_answer(rating):
-        if state["first_answer"] is None:
-            state["first_answer"] = rating
-            if on_first_answer:
-                state["saved_review"] = on_first_answer(rating)
 
     # on_speak đặt yêu cầu phát ngay và xử lý tải âm thanh trong nền.
     def _speak(text: str):
@@ -326,7 +316,7 @@ def build_flashcard_view(
                     ft.Text("⚡ CHẠM VÀO THẺ ĐỂ LẬT NGHĨA CHI TIẾT", size=11, weight=ft.FontWeight.W_800, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.CENTER),
                 ft.Row([
-                    ft.Text(state["saved_review"] or progress_label, size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
+                    ft.Text(progress_label, size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.START)
             ],
             spacing=0,
@@ -359,23 +349,20 @@ def build_flashcard_view(
                                text_align=ft.TextAlign.CENTER)
 
         def accept_answer(message):
-            record_first_answer("RECALL")
             state["answer_result"] = message
             flip_action()
 
-        def give_up_action(e=None):
+        def reveal_answer(e=None):
             if not state["flipped"] and not state["comparison_open"] and state["answer_input"] is input_field:
-                state["was_incorrect"] = True
                 state["answer_result"] = ""
-                record_first_answer("FORGOT")
                 flip_action()
 
-        give_up_btn = nb_button(
-            "Bỏ cuộc và xem đáp án" if practice_meaning else "Xem đáp án",
+        reveal_btn = nb_button(
+            "Xem đáp án",
             icon="👁",
             bgcolor="#fef2f2",
             color="#991b1b",
-            on_click=give_up_action
+            on_click=reveal_answer
         )
 
         def compare_meaning(e):
@@ -459,8 +446,6 @@ def build_flashcard_view(
                     feedback_txt.value = "Chưa có cách dịch này trong đáp án đã lưu. Bạn có thể thử lại."
             else:
                 input_field.bgcolor = CLR_RED
-                state["was_incorrect"] = True
-                record_first_answer("FORGOT")
                 feedback_txt.value = "Từ tiếng Anh chưa khớp. Bạn có thể thử lại hoặc xem đáp án."
             try:
                 input_field.update()
@@ -473,7 +458,7 @@ def build_flashcard_view(
         if flip_ref is None and "Enter" in hotkeys.get("submit", ()):
             input_field.on_submit = on_submit
         state["submit_answer"] = on_submit
-        state["reveal_answer"] = give_up_action
+        state["reveal_answer"] = reveal_answer
 
         if practice_meaning:
             title = "Nghe từ rồi nhập nghĩa tiếng Việt" if study_mode == "meaning_audio" else "Nhập nghĩa tiếng Việt"
@@ -498,11 +483,11 @@ def build_flashcard_view(
                 feedback_txt,
                 ft.Row([
                     nb_button("Nộp bài", on_click=on_submit, bgcolor=TEXT_DARK, color=TEXT_WHITE),
-                    *([compare_btn] if practice_meaning else []), give_up_btn,
+                    *([compare_btn] if practice_meaning else []), reveal_btn,
                 ], alignment=ft.MainAxisAlignment.CENTER, wrap=True),
                 ft.Container(expand=True),
                 ft.Row([
-                    ft.Text(state["saved_review"] or progress_label, size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
+                    ft.Text(progress_label, size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.START)
             ],
             spacing=10,
@@ -673,7 +658,7 @@ def build_flashcard_view(
                 ft.Container(height=8),
 
                 ft.Text(state["answer_result"], size=12, color="#166534", weight=ft.FontWeight.W_700,
-                        visible=bool(practice_meaning and state["answer_result"])),
+                        visible=bool(state["answer_result"])),
                 ft.Column(meanings, spacing=8),
                 ft.Container(height=16),
 
@@ -696,7 +681,7 @@ def build_flashcard_view(
 
                 # Stats bar
                 ft.Row([
-                    ft.Text(state["saved_review"] or progress_label, size=10, weight=ft.FontWeight.W_800, color=TEXT_GRAY)
+                    ft.Text(progress_label, size=10, weight=ft.FontWeight.W_800, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.START)
             ],
             spacing=0,
@@ -708,8 +693,8 @@ def build_flashcard_view(
             on_next()
 
     def rate(rating):
-        if state["saved_review"] is None and on_rate:
-            on_rate("FORGOT" if state["was_incorrect"] else rating)
+        if state["flipped"] and on_rate:
+            on_rate(rating)
 
     # ── LOGIC LẬT THẺ ────────────────────────────────────────────────────────
     def flip_action():
@@ -719,9 +704,6 @@ def build_flashcard_view(
         if state["flipped"]:
             card_container.content = make_back()
             action_bar.visible = True
-            for button in rating_buttons:
-                button.visible = bool(on_rate and state["saved_review"] is None)
-            next_btn.content.controls[-1].value = "THẺ TIẾP THEO" if state["saved_review"] else next_label.upper()
             # Tự đọc lần đầu khi lật sang mặt sau (bất kể score)
             if not state["flip_auto_spoken"]:
                 state["flip_auto_spoken"] = True
@@ -741,11 +723,10 @@ def build_flashcard_view(
         flip_ref["flip"] = flip_action
         flip_ref["is_flipped"] = lambda: state["flipped"]
         flip_ref["can_flip_space"] = lambda: (not typing_card or state["flipped"])
-        flip_ref["was_incorrect"] = lambda: state.get("was_incorrect", False)
         flip_ref["on_next"] = handle_next
 
     def on_card_click(e):
-        if typing_card and not state["flipped"] and (practice_meaning or not state["was_incorrect"]):
+        if typing_card and not state["flipped"]:
             return
         flip_action()
 
@@ -768,7 +749,7 @@ def build_flashcard_view(
     next_btn = compact_button(next_label, lambda e: handle_next())
     next_btn.visible = on_next is not None
     action_bar.content = ft.Row(
-        [*rating_buttons, next_btn],
+        [*(rating_buttons if on_rate else []), next_btn],
         spacing=8,
         alignment=ft.MainAxisAlignment.CENTER,
         scroll=ft.ScrollMode.AUTO,
@@ -782,7 +763,7 @@ def build_flashcard_view(
         actions = {"play": lambda: _speak(word)}
         if state["flipped"]:
             actions.update(flip=flip_action, next=handle_next)
-            if on_rate and state["saved_review"] is None:
+            if on_rate:
                 actions.update({rating: lambda r=rating: rate(r) for rating in RATINGS})
         elif typing_card:
             actions.update(focus_answer=state["answer_input"].focus, submit=state["submit_answer"],
@@ -796,7 +777,7 @@ def build_flashcard_view(
 
     def update_kbd_hint():
         if state["flipped"]:
-            hints = {"flip": "lật lại", "next": "thẻ tiếp theo"}
+            hints = {"flip": "lật lại", "next": next_label.lower()}
         elif typing_card:
             hints = {"focus_answer": "nhập đáp án", "submit": "nộp bài", "show_answer": "xem đáp án"}
         else:

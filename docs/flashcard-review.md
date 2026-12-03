@@ -6,15 +6,17 @@ Chọn trong **Cài đặt → Chế độ ôn flashcard** để áp dụng cho 
 
 Ứng dụng tự chọn dạng thẻ từ điểm Học nhanh hoặc mức quy đổi từ độ ổn định FSRS. Dưới 2 điểm thì lật thẻ, từ 2 đến dưới 3 thì nhìn từ và nhập nghĩa, từ 3 đến dưới 5 thì nghe và gõ từ tiếng Anh, từ 5 trở lên thì nghe và nhập nghĩa. Thẻ chưa có nghĩa tiếng Việt dùng dạng lật hoặc gõ từ tiếng Anh.
 
+Sau khi lật thẻ, nhập đúng hoặc chọn **Xem đáp án**, bạn có thể chọn **Quên hẳn**, **Mơ hồ**, **Nhớ được**, **Quá dễ** hoặc **Bỏ qua**. App lưu mức bạn chọn một lần mỗi thẻ. Phím Enter sau khi xem đáp án tương ứng với **Bỏ qua** trong phiên tính điểm.
+
 ## Học nhanh
 
-- Đúng ngay lần đầu, **Nhớ được** hoặc **Quá dễ** cộng 1 điểm. **Mơ hồ** giữ điểm. Sai lần đầu, **Xem đáp án** hoặc **Quên hẳn** trừ 1 điểm. Điểm nằm trong khoảng 0–6. Nhấn Enter chuyển thẻ hoặc bỏ qua.
+- **Nhớ được** hoặc **Quá dễ** cộng 1 điểm. **Mơ hồ** giữ điểm. **Quên hẳn** trừ 1 điểm. Điểm nằm trong khoảng 0–6.
 - Thẻ đủ điều kiện được chấm lại sau 5 thẻ khác nhau trong cùng bài, hoặc sau 5 phút. Bài có ít từ dùng số thẻ xen giữa thấp hơn. Màn hình cuối phiên cho biết giờ ôn tiếp theo và có thể mở lượt luyện không tính điểm ngay. Nút **Ôn các thẻ đã bỏ qua** xuất hiện khi phiên còn thẻ đã bỏ qua có thể ôn.
 - Thẻ đạt 6 điểm hoàn thành vòng Học nhanh. Điểm đổi khi có lượt ôn, dựa trên lượt trả lời hoặc tự đánh giá.
 
 ## Nhớ lâu
 
-FSRS dùng bốn mức **Quên hẳn, Mơ hồ, Nhớ được, Quá dễ** với mục tiêu ghi nhớ 90%. Màn hình bài học đếm các thẻ đến hạn hôm nay. Phiên ôn mở các thẻ đã tới giờ và hiển thị thời điểm đến hạn kế tiếp. Với bài nhập nghĩa, sai lần đầu hoặc mở đáp án được ghi nhận là Quên hẳn. Trả lời đúng cho phép chọn mức tự đánh giá.
+FSRS dùng bốn mức **Quên hẳn, Mơ hồ, Nhớ được, Quá dễ** với mục tiêu ghi nhớ 90%. Màn hình bài học đếm các thẻ đến hạn hôm nay. Phiên ôn mở các thẻ đã tới giờ và hiển thị thời điểm đến hạn kế tiếp.
 
 FSRS tính thời điểm ôn tiếp theo. Thanh tiến trình và độ khó dùng **Điểm nhớ** từ 0 đến 6, tính từ các lần ôn có chấm điểm:
 
@@ -36,7 +38,7 @@ Ví dụ, một lần **Quá dễ** cho tối đa **2/6**. Ba lần **Quá dễ*
 
 ## Luyện không tính điểm
 
-Chọn **Luyện không tính điểm** khi bắt đầu flashcard hoặc ở cuối phiên ôn để luyện bất kỳ thẻ nào trong bài. Một lượt được ghi nhận khi bạn trả lời, đánh giá hoặc chọn **Tiếp theo** sau khi lật thẻ. Điểm và lịch FSRS được giữ nguyên. Thanh tiến độ trong lượt luyện hiển thị số từ đã luyện trong vòng hiện tại.
+Chọn **Luyện không tính điểm** khi bắt đầu flashcard hoặc ở cuối phiên ôn để luyện bất kỳ thẻ nào trong bài. Một lượt được ghi nhận khi bạn tự đánh giá hoặc chọn **Tiếp theo** sau khi lật thẻ. Điểm và lịch FSRS được giữ nguyên. Thanh tiến độ trong lượt luyện hiển thị số từ đã luyện trong vòng hiện tại.
 
 ## Đổi giữa hai chế độ
 

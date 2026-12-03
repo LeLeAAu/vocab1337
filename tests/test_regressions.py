@@ -244,12 +244,14 @@ class FlashcardDefinitionTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 flip = {}
                 scored = Mock()
-                view = build_flashcard_view(vocab, study_mode=mode, flip_ref=flip, on_first_answer=scored)
+                view = build_flashcard_view(vocab, study_mode=mode, flip_ref=flip, on_rate=scored)
                 self.assertNotIn("cày phim", "\n".join(t.value or "" for t in self.visible_text(view)))
                 answer = next(c for c in view.controls[0].content.controls if isinstance(c, ft.TextField))
                 answer.value = "Cày phim!"
                 asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
                 self.assertTrue(flip["is_flipped"]())
+                scored.assert_not_called()
+                asyncio.run(flip["on_key"](SimpleNamespace(key="Numpad 3")))
                 scored.assert_called_once_with("RECALL")
 
 

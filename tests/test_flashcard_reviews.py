@@ -282,7 +282,7 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().score, 1)
         self.assertEqual(self.fsrs_card(), scheduled)
 
-    def test_unlisted_meaning_is_ungraded_until_a_matching_answer(self):
+    def test_meaning_answer_waits_for_self_rating(self):
         page = Mock(data={"audio_player": Mock()})
         with closing(database.get_connection()) as conn, conn:
             conn.execute("UPDATE Progress SET score = 2 WHERE vocab_id = ?", (self.ids[0],))
@@ -296,7 +296,8 @@ class LessonReviewTests(unittest.TestCase):
             self.assertEqual(self.progress(), before)
             answer.value = "từ"
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
-            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            self.assertEqual(self.progress(), before)
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Numpad 3")))
         self.assertEqual(self.progress().score, 3)
         self.assertEqual(self.progress().seen, 1)
         with closing(database.get_connection()) as conn, conn:
@@ -332,9 +333,56 @@ class LessonReviewTests(unittest.TestCase):
                                                         if isinstance(control, ft.Text)])
             dialog.actions[-1].on_click(None)
             dialog.actions[-1].on_click(None)
+            self.assertEqual(self.progress().score, 5)
+            button(card.controls[2], "NHỚ ĐƯỢC").on_click(None)
         self.assertEqual(database.get_vocab_by_id(vid)["definition_vi_aliases"], "cày phim")
         self.assertEqual(self.progress().score, 6)
         self.assertEqual(self.progress().seen, 1)
+
+    def test_spelling_shows_all_choices_and_records_only_the_selected_rating(self):
+        page = Mock(data={"audio_player": Mock()})
+        with closing(database.get_connection()) as conn, conn:
+            conn.execute("UPDATE Progress SET score = 4 WHERE vocab_id = ?", (self.ids[0],))
+        before = self.progress()
+        with patch.object(ft.Control, "update"):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            card = session.controls[2].content
+            answer = next(control for control in card.controls[0].content.controls if isinstance(control, ft.TextField))
+            answer.value = "alpha"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            actions = card.controls[2]
+            self.assertTrue(actions.visible)
+            self.assertEqual(
+                [control.content.controls[-1].value for control in actions.content.controls if control.visible],
+                ["QUÊN HẲN", "MƠ HỒ", "NHỚ ĐƯỢC", "QUÁ DỄ", "BỎ QUA"],
+            )
+            self.assertEqual(self.progress(), before)
+            button(actions, "MƠ HỒ").on_click(None)
+            button(actions, "QUÁ DỄ").on_click(None)
+        self.assertEqual(self.progress().score, 4)
+        with closing(database.get_connection()) as conn, conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT rating, exercise FROM FlashcardReviews")],
+                             [("VAGUE", "spelling")])
+
+    def test_fsrs_spelling_allows_skip_after_revealing_a_wrong_answer(self):
+        main.save_settings({"flashcard_review_mode": "fsrs"})
+        self.choose("fsrs")
+        before = self.progress()
+        page = Mock(data={"audio_player": Mock()})
+        with patch.object(ft.Control, "update"), patch.object(main, "adaptive_flashcard_mode", return_value="spelling"):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            card = session.controls[2].content
+            answer = next(control for control in card.controls[0].content.controls if isinstance(control, ft.TextField))
+            answer.value = "wrong"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            self.assertEqual(self.progress(), before)
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Numpad 0")))
+            self.assertTrue(card.controls[2].visible)
+            button(card.controls[2], "BỎ QUA").on_click(None)
+        self.assertEqual(self.progress(), before)
+        with closing(database.get_connection()) as conn, conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT rating, mode FROM FlashcardReviews")],
+                             [("SKIP", "skip")])
 
     def test_deleting_lesson_cascades_to_review_history(self):
         self.choose("quick")

@@ -3298,54 +3298,26 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
             card = cards[vid]
             attempt = uuid4().hex
             current_attempt = attempt
-            graded = False
             score = card.challenge_score(review_mode)
             study_mode = adaptive_flashcard_mode(score, vocab[vid])
             exercise = "recognition" if study_mode == "review" else study_mode
             mode_label.value += f" · {FLASHCARD_MODES[study_mode]}"
 
-            def save_rating(rating):
-                nonlocal graded
-                if practice:
-                    graded = record_practice(lesson_id, vid, attempt, rating, exercise)
-                    return f"Đã học {card.seen + 1} lượt" if graded else "Tiến độ đã thay đổi. Chuyển thẻ để làm mới."
-                updated = record_review(lesson_id, vid, attempt, rating, exercise, review_mode, gap=gap)
-                graded = updated is not None
-                if updated is None:
-                    return "Tiến độ đã thay đổi. Chuyển thẻ để làm mới."
-                return (f"Lần ôn tiếp theo {_format_review_due(updated.due)}" if fsrs_mode
-                        else f"Đã ghi nhận · Điểm {updated.score:g}/6")
-
-            def advance():
-                if practice:
-                    practiced.add(vid)
-                elif not graded:
-                    skipped.add(vid)
-                order.remove(vid)
-                order.append(vid)
-                show_next()
-
-            def next_card():
+            def finish_card(rating=None):
                 with lock:
-                    if current_attempt == attempt:
-                        if practice and not graded:
-                            save_rating("PRACTICE")
-                        elif not graded:
-                            record_skip(lesson_id, vid, attempt, exercise)
-                        advance()
-
-            def on_rate(rating):
-                with lock:
-                    if current_attempt == attempt:
-                        if not graded:
-                            save_rating(rating)
-                        advance()
-
-            def first_answer(rating):
-                with lock:
-                    if current_attempt == attempt and (practice or not fsrs_mode or rating == "FORGOT"):
-                        return save_rating(rating)
-                return None
+                    if current_attempt != attempt:
+                        return
+                    if practice:
+                        record_practice(lesson_id, vid, attempt, rating or "PRACTICE", exercise)
+                        practiced.add(vid)
+                    elif rating is None:
+                        record_skip(lesson_id, vid, attempt, exercise)
+                        skipped.add(vid)
+                    elif record_review(lesson_id, vid, attempt, rating, exercise, review_mode, gap=gap) is None:
+                        skipped.add(vid)
+                    order.remove(vid)
+                    order.append(vid)
+                    show_next()
 
             label = None
             if practice:
@@ -3359,10 +3331,10 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
                 else:
                     label = "Thẻ mới"
             card_area.content = build_flashcard_view(
-                vocab=vocab[vid], score=score, seen=card.seen, on_rate=on_rate,
-                on_speak=flashcard_speaker(page, vocab, queue), on_next=next_card,
+                vocab=vocab[vid], score=score, seen=card.seen, on_rate=finish_card,
+                on_speak=flashcard_speaker(page, vocab, queue), on_next=finish_card,
                 flip_ref=flip_ref, study_mode=study_mode, hotkeys=hotkeys,
-                on_first_answer=first_answer, progress_label=label,
+                progress_label=label,
                 on_save_meaning=lambda meaning: save_flashcard_meaning(vocab[vid], meaning),
                 next_label="Tiếp theo" if practice else "Bỏ qua",
             )
@@ -3436,47 +3408,36 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
             return
 
         curr_idx = state["queue"][0]
-        graded = advanced = False
+        advanced = False
         study_mode = adaptive_flashcard_mode(state["scores"][curr_idx], vocab_list[curr_idx])
         mode_label.value = f"{FLASHCARD_MODES[study_mode]} · {len(vocab_list)} từ"
 
-        def first_answer(rating):
-            nonlocal graded
-            if graded or advanced:
-                return None
-            graded = True
-            state["seens"][curr_idx] += 1
-            score = quick_score(state["scores"][curr_idx], rating)
-            state["scores"][curr_idx] = score
-            state["mastered"][curr_idx] = score >= 6
-            update_progress()
-            return f"Đã ghi nhận · Điểm {score:g}/6"
-
-        def on_next_card():
+        def finish_card(rating=None):
             nonlocal advanced
             if advanced:
                 return
             advanced = True
             state["queue"].remove(curr_idx)
-            if graded and not state["mastered"][curr_idx]:
-                state["queue"].append(curr_idx)
+            if rating is not None:
+                state["seens"][curr_idx] += 1
+                score = quick_score(state["scores"][curr_idx], rating)
+                state["scores"][curr_idx] = score
+                state["mastered"][curr_idx] = score >= 6
+                if not state["mastered"][curr_idx]:
+                    state["queue"].append(curr_idx)
+                update_progress()
             show_next()
-
-        def on_rate_callback(rating):
-            first_answer(rating)
-            on_next_card()
 
         card_area.content = build_flashcard_view(
             vocab=vocab_list[curr_idx],
             score=state["scores"][curr_idx],
             seen=state["seens"][curr_idx],
-            on_rate=on_rate_callback,
+            on_rate=finish_card,
             on_speak=flashcard_speaker(page, vocab_list, state["queue"]),
-            on_next=on_next_card,
+            on_next=finish_card,
             flip_ref=flip_ref,
             study_mode=study_mode,
             hotkeys=hotkeys,
-            on_first_answer=first_answer,
             on_save_meaning=lambda meaning: save_flashcard_meaning(vocab_list[curr_idx], meaning),
         )
         if not first_load:

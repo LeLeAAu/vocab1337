@@ -12,6 +12,7 @@ from datetime import datetime
 
 from app_paths import get_app_dir
 from logger import get_logger
+from vietnamese_meanings import meaning_aliases
 
 logger = get_logger("db")
 
@@ -49,6 +50,7 @@ def init_db() -> None:
             definition_minimal_en TEXT,
             definition_vi         TEXT,
             definition_vi_simple  TEXT,
+            definition_vi_aliases TEXT,
             nuance_en             TEXT,
             nuance_vi             TEXT,
             example_en            TEXT,
@@ -117,6 +119,7 @@ def init_db() -> None:
         ("definition_simple_en", "TEXT"),
         ("definition_minimal_en", "TEXT"),
         ("definition_vi_simple", "TEXT"),
+        ("definition_vi_aliases", "TEXT"),
         ("contrast", "TEXT"),
         ("contrast_vi", "TEXT"),
         ("usage_distinction", "TEXT"),
@@ -230,7 +233,10 @@ def get_vocab_by_id(vocab_id: int) -> dict | None:
         conn.close()
 
 
-_HAS_VIETNAMESE_MEANING = "WHERE COALESCE(NULLIF(TRIM(definition_vi_simple), ''), NULLIF(TRIM(definition_vi), '')) IS NOT NULL"
+_HAS_VIETNAMESE_MEANING = """
+    WHERE COALESCE(NULLIF(TRIM(definition_vi_simple), ''), NULLIF(TRIM(definition_vi), ''),
+                   NULLIF(TRIM(definition_vi_aliases), '')) IS NOT NULL
+"""
 
 
 def get_random_vocab(n: int, *, require_vietnamese: bool = False) -> list[dict]:
@@ -616,7 +622,7 @@ def update_vocab(vocab_id: int, fields: dict) -> None:
         "word", "pos", "ipa", "ipa_uk",
         "definition_full_en", "definition_simple_en",
         "definition_short_en", "definition_minimal_en",
-        "definition_vi", "definition_vi_simple",
+        "definition_vi", "definition_vi_simple", "definition_vi_aliases",
         "nuance_en", "nuance_vi",
         "example_en", "example_vi",
         "contrast", "contrast_vi",
@@ -625,6 +631,8 @@ def update_vocab(vocab_id: int, fields: dict) -> None:
         "tone", "tone_en",
     }
     safe = {k: v for k, v in fields.items() if k in allowed}
+    if "definition_vi_aliases" in safe:
+        safe["definition_vi_aliases"] = "\n".join(meaning_aliases(safe["definition_vi_aliases"]))
     if not safe:
         return
     cols = ", ".join(f"{k} = ?" for k in safe)
@@ -633,6 +641,22 @@ def update_vocab(vocab_id: int, fields: dict) -> None:
     try:
         conn.execute(f"UPDATE Vocab SET {cols} WHERE id = ?", vals)
         conn.commit()
+    finally:
+        conn.close()
+
+
+def add_vocab_meaning_alias(vocab_id: int, meaning: str) -> str:
+    """Append a learner-confirmed translation without clobbering other answers."""
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT definition_vi_aliases FROM Vocab WHERE id = ?", (vocab_id,)).fetchone()
+        if row is None:
+            raise ValueError("Không tìm thấy từ vựng.")
+        aliases = "\n".join(meaning_aliases(row["definition_vi_aliases"], [meaning]))
+        conn.execute("UPDATE Vocab SET definition_vi_aliases = ? WHERE id = ?", (aliases, vocab_id))
+        conn.commit()
+        return aliases
     finally:
         conn.close()
 
@@ -671,7 +695,7 @@ def upsert_vocab(fields: dict) -> int:
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT id FROM Vocab WHERE LOWER(word) = LOWER(?)", (word,)
+            "SELECT id, definition_vi_aliases FROM Vocab WHERE LOWER(word) = LOWER(?)", (word,)
         ).fetchone()
 
         allowed = [
@@ -686,10 +710,13 @@ def upsert_vocab(fields: dict) -> int:
             "related_words", "related_words_vi",
             "tone", "tone_en",
         ]
+        safe_fields = {k: fields[k] for k in allowed if k in fields and fields[k] is not None}
+        aliases = meaning_aliases(existing["definition_vi_aliases"] if existing else None, fields.get("definition_vi_aliases"))
+        if aliases:
+            safe_fields["definition_vi_aliases"] = "\n".join(aliases)
 
         if existing:
             vid = existing["id"]
-            safe_fields = {k: fields[k] for k in allowed if k in fields and fields[k] is not None}
             if safe_fields:
                 cols = ", ".join(f"{k} = ?" for k in safe_fields)
                 vals = list(safe_fields.values()) + [vid]
@@ -697,13 +724,12 @@ def upsert_vocab(fields: dict) -> int:
                 conn.commit()
             return vid
         else:
-            safe = {k: fields[k] for k in allowed if k in fields and fields[k] is not None}
-            safe["word"] = word
-            cols = ", ".join(safe.keys())
-            placeholders = ", ".join("?" for _ in safe)
+            safe_fields["word"] = word
+            cols = ", ".join(safe_fields.keys())
+            placeholders = ", ".join("?" for _ in safe_fields)
             cursor = conn.execute(
                 f"INSERT INTO Vocab ({cols}) VALUES ({placeholders})",
-                list(safe.values())
+                list(safe_fields.values())
             )
             conn.commit()
             return cursor.lastrowid
@@ -733,6 +759,8 @@ def export_lesson_to_dict(lesson_id: int) -> dict | None:
         v = get_vocab_by_id(vid)
         if v:
             clean_v = {k: v[k] for k in v if k not in ("id", "created_at") and v[k] is not None}
+            if "definition_vi_aliases" in clean_v:
+                clean_v["definition_vi_aliases"] = meaning_aliases(clean_v["definition_vi_aliases"])
             vocab_list.append(clean_v)
 
     questions = []

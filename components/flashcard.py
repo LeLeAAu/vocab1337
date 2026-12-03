@@ -12,15 +12,13 @@ Hỗ trợ hiển thị đầy đủ các trường ranh giới ngữ nghĩa (Se
 Hỗ trợ ôn từ theo điểm SRS và luyện nhập nghĩa tiếng Việt khi nhìn hoặc nghe từ.
 """
 
-import re
-import unicodedata
-
 import flet as ft
 from .theme import (TEXT_DARK, TEXT_GRAY, TEXT_WHITE, BG_WHITE, CLR_GREEN, CLR_RED,
                     CLR_BLUE, CLR_YELLOW, SHADOW_SM, SHADOW_MD, SHADOW_LG,
                     mk_border, pad, nb_card, close_dialog, nb_button as themed_button)
 from logger import get_logger
 from hotkeys import DEFAULT_HOTKEYS, RATINGS, dispatch_hotkey, hotkey_hint
+from vietnamese_meanings import accepted_meanings, meaning_aliases, normalize_meaning
 
 logger = get_logger("flashcard")
 
@@ -35,7 +33,7 @@ FLASHCARD_MODES = {
 
 
 def adaptive_flashcard_mode(score, vocab):
-    has_meaning = any(str(vocab.get(field) or "").strip() for field in ("definition_vi_simple", "definition_vi"))
+    has_meaning = bool(accepted_meanings(vocab))
     if score >= 5 and has_meaning:
         return "meaning_audio"
     if score >= 3:
@@ -43,15 +41,6 @@ def adaptive_flashcard_mode(score, vocab):
     if score >= 2 and has_meaning:
         return "meaning_text"
     return "review"
-
-
-def _normalize_meaning(text):
-    text = unicodedata.normalize("NFC", text).casefold()
-    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
-
-
-def _accepted_meanings(short, detail):
-    return {_normalize_meaning(text) for text in [short, detail, *re.split(r"[;,/|\n]", short)]} - {""}
 
 
 def show_pronunciation_modal(page: ft.Page, word: str, ipa: str = "", on_speak: callable = None, hotkeys=None):
@@ -200,6 +189,7 @@ def build_flashcard_view(
     study_mode: str = "review",
     hotkeys: dict = None,
     on_first_answer: callable = None,
+    on_save_meaning: callable = None,
     progress_label: str | None = None,
     next_label: str = "Bỏ qua",
 ) -> ft.Control:
@@ -224,11 +214,13 @@ def build_flashcard_view(
     if not def_en_detail or def_en_detail in short_en_definitions:
         def_en_detail = str(vocab.get("definition_full_en") or "").strip()
     def_vi_detail = str(vocab.get("definition_vi") or "").strip()
-    def_vi_short = str(vocab.get("definition_vi_simple") or "").strip() or def_vi_detail
+    def_vi_short = (str(vocab.get("definition_vi_simple") or "").strip() or def_vi_detail
+                    or next(iter(meaning_aliases(vocab.get("definition_vi_aliases"))), ""))
     hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
     practice_meaning = study_mode in ("meaning_text", "meaning_audio")
     typing_card = practice_meaning or study_mode == "spelling" or score >= 3
-    meanings_to_match = _accepted_meanings(str(vocab.get("definition_vi_simple") or ""), def_vi_detail) if practice_meaning else set()
+    meanings_to_match = accepted_meanings(vocab) if practice_meaning else set()
+    english_answer = normalize_meaning(word)
     ex_en = str(vocab.get("example_en") or "")
     ex_vi = str(vocab.get("example_vi") or "")
     contrast = str(vocab.get("contrast") or "")
@@ -251,6 +243,7 @@ def build_flashcard_view(
         "answer_result": "",
         "first_answer": None,
         "saved_review": None,
+        "comparison_open": False,
     }
 
     def record_first_answer(rating):
@@ -362,46 +355,118 @@ def build_flashcard_view(
 
         input_field.on_focus = lambda e: mark_focus(True)
         input_field.on_blur = lambda e: mark_focus(False)
-        feedback_txt = ft.Text("", color="#991b1b", weight=ft.FontWeight.W_800, size=13)
+        feedback_txt = ft.Text("", color="#991b1b", weight=ft.FontWeight.W_800, size=13,
+                               text_align=ft.TextAlign.CENTER)
+
+        def accept_answer(message):
+            record_first_answer("RECALL")
+            state["answer_result"] = message
+            flip_action()
 
         def give_up_action(e=None):
-            if not state["flipped"] and state["answer_input"] is input_field:
+            if not state["flipped"] and not state["comparison_open"] and state["answer_input"] is input_field:
                 state["was_incorrect"] = True
                 state["answer_result"] = ""
                 record_first_answer("FORGOT")
                 flip_action()
 
         give_up_btn = nb_button(
-            "Xem đáp án",
+            "Bỏ cuộc và xem đáp án" if practice_meaning else "Xem đáp án",
             icon="👁",
             bgcolor="#fef2f2",
             color="#991b1b",
             on_click=give_up_action
         )
 
+        def compare_meaning(e):
+            if state["flipped"] or state["comparison_open"] or state["answer_input"] is not input_field:
+                return
+            answer = (input_field.value or "").strip()
+            normalized = normalize_meaning(answer)
+            if not normalized or normalized == english_answer or normalized in meanings_to_match:
+                return
+            page = card_container.page
+            error = ft.Text("", color="#991b1b")
+
+            def dismiss(e=None):
+                state["comparison_open"] = False
+
+            def cancel_comparison(e):
+                dismiss()
+                close_dialog(dialog)
+
+            def save_meaning(e):
+                if not state["comparison_open"] or state["answer_input"] is not input_field:
+                    return
+                try:
+                    on_save_meaning(answer)
+                except Exception:
+                    logger.exception("Không thể lưu cách dịch của %s.", word)
+                    error.value = "Chưa lưu được cách dịch. Hãy thử lại."
+                    error.update()
+                    return
+                meanings_to_match.add(normalized)
+                dismiss()
+                close_dialog(dialog)
+                accept_answer("✓ Đã lưu cách dịch này.")
+
+            reference = [def_vi_short]
+            if def_vi_detail and def_vi_detail != def_vi_short:
+                reference.append(def_vi_detail)
+            dialog = ft.AlertDialog(
+                title=ft.Text(f"Đối chiếu cách dịch · {word}"),
+                content=ft.Column([
+                    ft.Text("Bạn nhập", weight=ft.FontWeight.W_700),
+                    ft.Text(answer),
+                    ft.Text("Nghĩa đã lưu", weight=ft.FontWeight.W_700),
+                    *[ft.Text(text) for text in reference if text],
+                    ft.Text("Nếu hai cách dịch tương đương, hãy lưu để chấp nhận ở lần ôn sau."),
+                    error,
+                ], tight=True, width=400),
+                actions=[
+                    ft.TextButton("Thử lại", on_click=cancel_comparison),
+                    ft.TextButton("Chấp nhận và lưu", on_click=save_meaning),
+                ],
+                modal=True, scrollable=True, on_dismiss=dismiss,
+            )
+            state["comparison_open"] = True
+            page.show_dialog(dialog)
+
+        compare_btn = nb_button("Đối chiếu cách dịch", on_click=compare_meaning, bgcolor=CLR_YELLOW)
+        compare_btn.visible = False
+
         def on_submit(e=None):
-            if state["flipped"] or state["answer_input"] is not input_field:
+            if state["flipped"] or state["comparison_open"] or state["answer_input"] is not input_field:
                 return
             value = (input_field.value or "").strip()
+            compare_btn.visible = False
             if practice_meaning:
-                correct = _normalize_meaning(value) in meanings_to_match
+                normalized = normalize_meaning(value)
+                correct = normalized in meanings_to_match
             else:
                 correct = " ".join(value.casefold().split()) == " ".join(word.casefold().split())
             if correct:
-                record_first_answer("RECALL")
-                state["answer_result"] = "✓ Chính xác!"
-                flip_action()
+                accept_answer("✓ Chính xác!")
                 return
-            if value:
+            if not value:
+                feedback_txt.value = "Hãy nhập câu trả lời."
+            elif practice_meaning:
+                input_field.bgcolor = CLR_YELLOW
+                if normalized == english_answer:
+                    feedback_txt.value = "Bạn đã gõ đúng từ tiếng Anh. Hãy nhập nghĩa tiếng Việt của từ này."
+                else:
+                    compare_btn.visible = bool(normalized and on_save_meaning)
+                    feedback_txt.value = "Chưa có cách dịch này trong đáp án đã lưu. Bạn có thể thử lại."
+            else:
                 input_field.bgcolor = CLR_RED
                 state["was_incorrect"] = True
                 record_first_answer("FORGOT")
-                feedback_txt.value = "Chưa khớp với đáp án đã lưu. Bạn có thể thử lại hoặc xem đáp án."
-            else:
-                feedback_txt.value = "Hãy nhập câu trả lời."
+                feedback_txt.value = "Từ tiếng Anh chưa khớp. Bạn có thể thử lại hoặc xem đáp án."
             try:
                 input_field.update()
                 feedback_txt.update()
+                if practice_meaning:
+                    compare_btn.update()
             except RuntimeError:
                 pass
 
@@ -411,7 +476,8 @@ def build_flashcard_view(
         state["reveal_answer"] = give_up_action
 
         if practice_meaning:
-            prompt = [ft.Text("Nhập nghĩa tiếng Việt", size=17, weight=ft.FontWeight.W_800, color=TEXT_DARK)]
+            title = "Nghe từ rồi nhập nghĩa tiếng Việt" if study_mode == "meaning_audio" else "Nhập nghĩa tiếng Việt"
+            prompt = [ft.Text(title, size=17, weight=ft.FontWeight.W_800, color=TEXT_DARK)]
             if study_mode == "meaning_text":
                 prompt.append(ft.Text(word, size=40, weight=ft.FontWeight.W_900, color=TEXT_DARK))
             prompt.append(nb_button("Nghe phát âm", on_click=lambda e: _speak(word)))
@@ -432,7 +498,7 @@ def build_flashcard_view(
                 feedback_txt,
                 ft.Row([
                     nb_button("Nộp bài", on_click=on_submit, bgcolor=TEXT_DARK, color=TEXT_WHITE),
-                    give_up_btn,
+                    *([compare_btn] if practice_meaning else []), give_up_btn,
                 ], alignment=ft.MainAxisAlignment.CENTER, wrap=True),
                 ft.Container(expand=True),
                 ft.Row([
@@ -551,6 +617,11 @@ def build_flashcard_view(
             ))
         if def_vi_detail and def_vi_detail != def_vi_short:
             meanings.append(ft.Text(def_vi_detail, size=13, color=TEXT_GRAY, italic=True))
+        displayed = {normalize_meaning(def_vi_short), normalize_meaning(def_vi_detail)}
+        aliases = [alias for alias in meaning_aliases(vocab.get("definition_vi_aliases"))
+                   if normalize_meaning(alias) not in displayed]
+        if aliases:
+            meanings.append(ft.Text(f"Cách dịch khác · {' / '.join(aliases)}", size=13, color=TEXT_GRAY))
         if def_en_detail and def_en_detail not in short_en_definitions:
             meanings.append(ft.Text(def_en_detail, size=13, color=TEXT_GRAY, italic=True))
 
@@ -706,6 +777,8 @@ def build_flashcard_view(
     kbd_hint = ft.Text(size=11, color=TEXT_GRAY, text_align=ft.TextAlign.CENTER)
 
     async def on_keyboard(event):
+        if state["comparison_open"]:
+            return
         actions = {"play": lambda: _speak(word)}
         if state["flipped"]:
             actions.update(flip=flip_action, next=handle_next)

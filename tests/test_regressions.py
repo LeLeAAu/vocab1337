@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -106,6 +107,7 @@ class LessonImportTests(unittest.TestCase):
         card = _normalize_flashcard({"word": "pump"}, {"flashcard": {
             "definition_vi_simple": "máy bơm",
             "definition_vi": "Thiết bị dùng để di chuyển chất lỏng.",
+            "definition_vi_aliases": ["bơm chất lỏng", " Bơm chất lỏng! "],
         }})
         result = ingestion.load_lesson_from_dict({"title": "Test", "vocab": [card]})
         self.assertTrue(result["success"], result)
@@ -117,6 +119,23 @@ class LessonImportTests(unittest.TestCase):
         exported = database.export_lesson_to_dict(result["lesson_id"])["vocab"][0]
         self.assertEqual(exported["definition_vi_simple"], "bơm")
         self.assertEqual(exported["definition_vi"], "Thiết bị dùng để di chuyển chất lỏng.")
+        self.assertEqual(exported["definition_vi_aliases"], ["bơm chất lỏng"])
+
+    def test_migrates_existing_words_and_persists_learner_aliases_on_reimport(self):
+        with closing(database.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE Vocab DROP COLUMN definition_vi_aliases")
+            vid = conn.execute("INSERT INTO Vocab (word, definition_vi_simple) VALUES (?, ?)",
+                               ("binge-watch", "xem liền nhiều tập phim")).lastrowid
+        database.init_db()
+        database.add_vocab_meaning_alias(vid, "cày phim")
+        database.add_vocab_meaning_alias(vid, "Cày phim!")
+        lesson = ingestion.load_lesson_from_dict({"title": "Test", "vocab": [{
+            "word": "binge-watch", "definition_vi_aliases": ["xem phim liền tù tì"],
+        }]})
+        self.assertTrue(lesson["success"], lesson)
+        exported = database.export_lesson_to_dict(lesson["lesson_id"])
+        self.assertEqual(exported["vocab"][0]["definition_vi_aliases"], ["cày phim", "xem phim liền tù tì"])
+        self.assertEqual(exported["vocab"][0]["definition_vi_simple"], "xem liền nhiều tập phim")
 
     def test_random_meaning_practice_samples_only_words_with_vietnamese_meanings(self):
         database.upsert_vocab({"word": "blank", "definition_vi_simple": "   "})
@@ -214,6 +233,24 @@ class FlashcardDefinitionTests(unittest.TestCase):
         with patch.object(ft.TextField, "focus", new_callable=AsyncMock) as focus:
             asyncio.run(flip["on_key"](SimpleNamespace(key="Numpad 5")))
         focus.assert_awaited_once()
+
+    def test_both_meaning_modes_accept_an_alternative_translation(self):
+        vocab = {
+            "word": "binge-watch",
+            "definition_vi_simple": "xem liền nhiều tập phim",
+            "definition_vi_aliases": "xem phim liền tù tì\ncày phim",
+        }
+        for mode in ("meaning_text", "meaning_audio"):
+            with self.subTest(mode=mode):
+                flip = {}
+                scored = Mock()
+                view = build_flashcard_view(vocab, study_mode=mode, flip_ref=flip, on_first_answer=scored)
+                self.assertNotIn("cày phim", "\n".join(t.value or "" for t in self.visible_text(view)))
+                answer = next(c for c in view.controls[0].content.controls if isinstance(c, ft.TextField))
+                answer.value = "Cày phim!"
+                asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+                self.assertTrue(flip["is_flipped"]())
+                scored.assert_called_once_with("RECALL")
 
 
 class PronunciationTests(unittest.TestCase):

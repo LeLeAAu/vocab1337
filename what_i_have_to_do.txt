@@ -113,3 +113,8 @@
   - Báo bản mới từ GitHub Releases khi mở app. Sau khi người dùng đồng ý, tải, xác minh SHA-256, cài và mở lại app.
   - GitHub Actions build, kiểm tra bộ cài trước khi tạo Release từ tag trùng với phiên bản ứng dụng.
 </WINDOWS_RELEASE_AND_UPDATES>
+
+<VIETNAMESE_FLASHCARD_ANSWERS>
+  - Nhắc nhập nghĩa tiếng Việt khi người học gõ lại đúng từ tiếng Anh trong bài điền nghĩa.
+  - Cho phép đối chiếu và lưu cách dịch tương đương. Lưu đáp án bổ sung trong SQLite và hỗ trợ tạo bằng AI, chỉnh sửa, nhập và xuất JSON.
+</VIETNAMESE_FLASHCARD_ANSWERS>

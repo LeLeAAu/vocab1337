@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import flet as ft
 from fsrs import Card, Rating, Scheduler
@@ -282,23 +282,59 @@ class LessonReviewTests(unittest.TestCase):
         self.assertEqual(self.progress().score, 1)
         self.assertEqual(self.fsrs_card(), scheduled)
 
-    def test_correcting_a_wrong_answer_does_not_earn_a_second_grade(self):
+    def test_unlisted_meaning_is_ungraded_until_a_matching_answer(self):
         page = Mock(data={"audio_player": Mock()})
         with closing(database.get_connection()) as conn, conn:
             conn.execute("UPDATE Progress SET score = 2 WHERE vocab_id = ?", (self.ids[0],))
+        before = self.progress()
         with patch.object(ft.Control, "update"):
             session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
             card_container = session.controls[2].content.controls[0]
             answer = next(control for control in card_container.content.controls if isinstance(control, ft.TextField))
             answer.value = "sai"
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            self.assertEqual(self.progress(), before)
             answer.value = "từ"
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
             asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
-        self.assertEqual(self.progress().score, 1)
+        self.assertEqual(self.progress().score, 3)
         self.assertEqual(self.progress().seen, 1)
         with closing(database.get_connection()) as conn, conn:
-            self.assertEqual(conn.execute("SELECT rating FROM FlashcardReviews").fetchone()[0], "FORGOT")
+            self.assertEqual(conn.execute("SELECT rating FROM FlashcardReviews").fetchone()[0], "RECALL")
+
+    def test_listening_accepts_and_remembers_a_learner_confirmed_translation(self):
+        page = Mock(data={"audio_player": Mock()})
+        vid = self.ids[0]
+        database.update_vocab(vid, {"word": "binge-watch", "definition_vi_simple": "xem liền nhiều tập phim"})
+        with closing(database.get_connection()) as conn, conn:
+            conn.execute("UPDATE Progress SET score = 5 WHERE vocab_id = ?", (vid,))
+        with patch.object(ft.Control, "update"), patch.object(
+            ft.Control, "page", new_callable=PropertyMock, return_value=page,
+        ):
+            session = main.build_flashcard_session(page, self.lesson_id, Mock(), shuffle=False)
+            card = session.controls[2].content
+            answer = next(control for control in card.controls[0].content.controls if isinstance(control, ft.TextField))
+            answer.value = "binge watch"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            self.assertEqual(self.progress().score, 5)
+            self.assertTrue(any("đúng từ tiếng Anh" in (control.value or "")
+                                for control in walk(card) if isinstance(control, ft.Text)))
+            compare = button(card.controls[0].content, "ĐỐI CHIẾU CÁCH DỊCH")
+            self.assertFalse(compare.visible)
+
+            answer.value = "cày phim"
+            asyncio.run(page.on_keyboard_event(SimpleNamespace(key="Enter")))
+            self.assertEqual(self.progress().score, 5)
+            self.assertTrue(compare.visible)
+            compare.on_click(None)
+            dialog = page.show_dialog.call_args.args[0]
+            self.assertIn("xem liền nhiều tập phim", [control.value for control in walk(dialog.content)
+                                                        if isinstance(control, ft.Text)])
+            dialog.actions[-1].on_click(None)
+            dialog.actions[-1].on_click(None)
+        self.assertEqual(database.get_vocab_by_id(vid)["definition_vi_aliases"], "cày phim")
+        self.assertEqual(self.progress().score, 6)
+        self.assertEqual(self.progress().seen, 1)
 
     def test_deleting_lesson_cascades_to_review_history(self):
         self.choose("quick")

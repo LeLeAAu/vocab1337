@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from logger import get_logger
+from vietnamese_meanings import meaning_aliases
 
 logger = get_logger("ingestion")
 
@@ -53,7 +54,7 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
     """
     word = (vocab.get("word") or "").strip()
     existing = cursor.execute(
-        "SELECT id FROM Vocab WHERE LOWER(word) = LOWER(?)", (word,)
+        "SELECT id, definition_vi_aliases FROM Vocab WHERE LOWER(word) = LOWER(?)", (word,)
     ).fetchone()
 
     ipa_val = vocab.get("ipa_uk") or vocab.get("ipa")
@@ -73,6 +74,9 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
         "definition_minimal_en": vocab.get("definition_minimal_en", def_short_val),
         "definition_vi":        vocab.get("definition_vi"),
         "definition_vi_simple": vocab.get("definition_vi_simple"),
+        "definition_vi_aliases": "\n".join(meaning_aliases(
+            existing["definition_vi_aliases"] if existing else None, vocab.get("definition_vi_aliases"),
+        )) or None,
         "nuance_en":            vocab.get("nuance_en"),
         "nuance_vi":            vocab.get("nuance_vi"),
         "example_en":           vocab.get("example_en"),
@@ -103,7 +107,7 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
             word, pos, ipa, ipa_uk,
             definition_full_en, definition_simple_en,
             definition_short_en, definition_minimal_en,
-            definition_vi, definition_vi_simple,
+            definition_vi, definition_vi_simple, definition_vi_aliases,
             nuance_en, nuance_vi,
             example_en, example_vi,
             contrast, contrast_vi,
@@ -114,7 +118,7 @@ def _insert_or_get_vocab(cursor: sqlite3.Cursor, vocab: dict) -> int:
             :word, :pos, :ipa, :ipa_uk,
             :definition_full_en, :definition_simple_en,
             :definition_short_en, :definition_minimal_en,
-            :definition_vi, :definition_vi_simple,
+            :definition_vi, :definition_vi_simple, :definition_vi_aliases,
             :nuance_en, :nuance_vi,
             :example_en, :example_vi,
             :contrast, :contrast_vi,

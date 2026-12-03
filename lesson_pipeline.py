@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from logger import append_diagnostic_log, get_logger
 from quiz_answers import choice_index, choice_indices, get_choice_answer
+from vietnamese_meanings import meaning_aliases
 
 logger = get_logger("pipeline")
 
@@ -970,6 +971,9 @@ def _normalize_flashcard(vocab_item: dict, data: dict) -> dict:
     ]:
         if field in data and data[field]:
             updated[field] = data[field]
+    aliases = meaning_aliases(vocab_item.get("definition_vi_aliases"), data.get("definition_vi_aliases"))
+    if aliases:
+        updated["definition_vi_aliases"] = aliases
 
     word = vocab_item.get("word", updated.get("word", ""))
     w_clean = word.strip().lower()

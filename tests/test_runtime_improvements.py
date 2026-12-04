@@ -14,6 +14,7 @@ import audio_processor as audio
 import lesson_pipeline as pipeline
 import logger as app_logger
 import main
+from components.flashcard import build_flashcard_view
 from components.quiz_renderer import build_quiz_view
 from hotkeys import event_binding, load_hotkeys, parse_hotkeys
 
@@ -81,6 +82,39 @@ class HotkeyTests(unittest.TestCase):
             asyncio.run(actions['on_key'](SimpleNamespace(key='F8')))
             thread.return_value.start.assert_called_once()
             self.assertTrue(record.disabled)
+
+    def test_hotkeys_reuse_the_same_binding_across_independent_contexts(self):
+        for actions in (
+            ("focus_answer", "record", "EASY", "save_lesson"),
+            ("show_answer", "FORGOT"),
+            ("record", "next"),
+            ("submit", "flip"),
+        ):
+            with self.subTest(actions=actions):
+                keys = parse_hotkeys(dict.fromkeys(actions, "F8"))
+                self.assertTrue(all(keys[action] == ("F8",) for action in actions))
+
+    def test_hotkeys_reject_collisions_within_active_contexts(self):
+        for actions, context in (
+            (("submit", "show_answer"), "mặt trước thẻ nhập đáp án"),
+            (("flip", "next"), "mặt sau flashcard"),
+            (("VAGUE", "EASY"), "mặt sau flashcard"),
+            (("record", "submit"), "câu hỏi luyện phát âm"),
+        ):
+            with self.subTest(actions=actions), self.assertRaisesRegex(ValueError, f"F8.*{context}"):
+                parse_hotkeys(dict.fromkeys(actions, "F8"))
+
+    def test_shared_flashcard_binding_acts_once_per_press(self):
+        keys = parse_hotkeys({"show_answer": "F8", "FORGOT": "F8"})
+        actions, rate = {}, Mock()
+        build_flashcard_view({"word": "hello"}, study_mode="spelling",
+                             flip_ref=actions, on_rate=rate, hotkeys=keys)
+        event = SimpleNamespace(key="F8")
+        asyncio.run(actions["on_key"](event))
+        self.assertTrue(actions["is_flipped"]())
+        rate.assert_not_called()
+        asyncio.run(actions["on_key"](event))
+        rate.assert_called_once_with("FORGOT")
 
 
 class ModelCacheTests(unittest.TestCase):
@@ -187,9 +221,12 @@ class PipelineViewTests(unittest.TestCase):
             view = main.build_settings_screen(page)
             shortcut = next(c for c in walk(view) if isinstance(c, ft.TextField) and c.label == 'Đưa con trỏ vào ô trả lời')
             shortcut.value = 'F8'
+            rating = next(c for c in walk(view) if isinstance(c, ft.TextField) and c.label == 'Đánh giá Quá dễ')
+            rating.value = 'F8'
             button(view, 'LƯU PHÍM TẮT').on_click(None)
             config = saved.call_args.args[0]
             self.assertEqual(load_hotkeys(config)['focus_answer'], ('F8',))
+            self.assertEqual(load_hotkeys(config)['EASY'], ('F8',))
             self.assertEqual(load_hotkeys(config)['record'], ('Numpad 5',))
 
     def test_closing_dialog_does_not_pop_an_unrelated_notification(self):

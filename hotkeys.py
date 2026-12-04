@@ -27,7 +27,14 @@ DEFAULT_HOTKEYS = {
     "save_lesson": ("Ctrl+S",),
 }
 RATINGS = ("FORGOT", "VAGUE", "RECALL", "EASY")
-_SHARED_CONTEXTS = ({"submit", "next"}, {"focus_answer", "record"})
+
+# Smaller contexts (e.g. reading after submitting) are subsets of these groups.
+# The lesson editor has its own keyboard handler and only handles save_lesson.
+_HOTKEY_CONTEXTS = (
+    ("mặt trước thẻ nhập đáp án", ("focus_answer", "submit", "show_answer", "play")),
+    ("mặt sau flashcard", ("flip", "next", "play", *RATINGS)),
+    ("câu hỏi luyện phát âm", ("record", "submit", "play")),
+)
 _MODIFIERS = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "meta": "Meta"}
 _NAMED_KEYS = {name.lower(): name for name in (
     "Space", "Enter", "Escape", "Tab", "Backspace", "Delete", "Insert", "Home", "End",
@@ -68,16 +75,19 @@ def _parse_binding(value):
 def parse_hotkeys(values):
     """Parse the settings fields, rejecting ambiguous bindings in the same context."""
     result = {}
-    owners = {}
-    for action, label in HOTKEY_LABELS.items():
+    for action in HOTKEY_LABELS:
         raw = values.get(action, ", ".join(DEFAULT_HOTKEYS[action]))
-        bindings = tuple(dict.fromkeys(_parse_binding(part) for part in raw.split(",") if part.strip()))
-        for binding in bindings:
-            for owner in owners.get(binding, []):
-                if "save_lesson" not in (owner, action) and {owner, action} not in _SHARED_CONTEXTS:
-                    raise ValueError(f"{binding} đang dùng cho cả «{HOTKEY_LABELS[owner]}» và «{label}».")
-            owners.setdefault(binding, []).append(action)
-        result[action] = bindings
+        result[action] = tuple(dict.fromkeys(_parse_binding(part) for part in raw.split(",") if part.strip()))
+
+    for context, actions in _HOTKEY_CONTEXTS:
+        owners = {}
+        for action in actions:
+            for binding in result[action]:
+                if owner := owners.get(binding):
+                    raise ValueError(
+                        f"{binding} dùng cho cả «{HOTKEY_LABELS[owner]}» và «{HOTKEY_LABELS[action]}» ở {context}."
+                    )
+                owners[binding] = action
     return result
 
 

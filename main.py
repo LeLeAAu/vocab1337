@@ -3059,6 +3059,7 @@ def build_settings_screen(page: ft.Page, updates: UpdateController | None = None
     shortcuts_card = nb_card(ft.Column([
         ft.Text("PHÍM TẮT", size=12, weight=ft.FontWeight.W_700, color=TEXT_GRAY),
         ft.Text("Nhập tên phím như Numpad 5 hoặc Ctrl+K. Dùng dấu phẩy để thêm phím, hoặc để trống để tắt. "
+                "Có thể dùng lại một phím khi mỗi thao tác hoạt động ở ngữ cảnh riêng. "
                 "Dùng tổ hợp phím hoặc phím chức năng cho thao tác khi đang gõ.", size=12, color=TEXT_GRAY),
         ft.ResponsiveRow(list(shortcut_fields.values()), spacing=12, run_spacing=12),
         ft.Row([

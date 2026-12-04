@@ -8,6 +8,8 @@ Chọn trong **Cài đặt → Chế độ ôn flashcard** để áp dụng cho 
 
 Sau khi lật thẻ, nhập đúng hoặc chọn **Xem đáp án**, bạn có thể chọn **Quên hẳn**, **Mơ hồ**, **Nhớ được**, **Quá dễ** hoặc **Bỏ qua**. App lưu mức bạn chọn một lần mỗi thẻ. Phím Enter sau khi xem đáp án tương ứng với **Bỏ qua** trong phiên tính điểm.
 
+Trong **Cài đặt → Phím tắt**, bạn có thể dùng cùng một phím cho **Xem đáp án** ở mặt trước và **Quên hẳn** ở mặt sau. Nếu hai thao tác cùng hoạt động, thông báo khi lưu sẽ chỉ rõ chúng trùng ở đâu.
+
 ## Học nhanh
 
 - **Nhớ được** hoặc **Quá dễ** cộng 1 điểm. **Mơ hồ** giữ điểm. **Quên hẳn** trừ 1 điểm. Điểm nằm trong khoảng 0–6.

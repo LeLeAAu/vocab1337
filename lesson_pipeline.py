@@ -1178,7 +1178,6 @@ def _generate_one_flashcard(
         vocab_list=vocab_list_str,
         summary_story=summary_story,
         user_notes=notes_block,
-        supplied_meanings=vocab_item.get("definition_vi_simple") or "(none)",
     )
 
     data = None

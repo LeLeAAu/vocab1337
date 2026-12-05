@@ -78,7 +78,9 @@ Mở `settings.json` và điền cấu hình của bạn:
 
 Trong **Cài đặt → Chế độ ôn flashcard**, chọn **Học nhanh** để tăng điểm từ 0 đến 6 hoặc **Nhớ lâu** để ôn theo ngày đến hạn bằng FSRS. Lựa chọn áp dụng cho mọi bài học. [Cách tính điểm và chuyển đổi](docs/flashcard-review.md)
 
-Trong tab tạo bài thủ công hoặc bằng AI, nhập `[Pure]` trên một dòng và `Trong sạch, Tinh khiết` ở dòng dưới. Dấu phẩy tạo một ô cho mỗi nghĩa trong bài nhập tiếng Việt. Điền đủ các nghĩa theo thứ tự bất kỳ. Dùng `/` để ghi cách dịch tương đương trong cùng một ô, ví dụ `Trong sạch / Liêm khiết, Tinh khiết`.
+Trong tab **Tạo bằng AI**, chỉ cần nhập các từ tiếng Anh, ví dụ `pure, light, abundant`. AI tự tạo nghĩa tiếng Việt. Trong tab **Nhập tay**, bạn có thể nhập `[Pure]` trên một dòng và `Trong sạch, Tinh khiết` ở dòng dưới.
+
+Trong nghĩa tóm tắt của flashcard, mỗi mục ngăn bằng dấu phẩy tạo một ô khi ôn tiếng Việt. Điền đủ các nghĩa theo thứ tự bất kỳ. Dùng `/` để ghi các cách dịch tương đương trong cùng một ô, ví dụ `Trong sạch / Liêm khiết, Tinh khiết`.
 
 Nếu app chưa có cách dịch của bạn, chọn **Đối chiếu cách dịch → Chấp nhận và lưu** sau khi so với nghĩa mẫu. Bạn cũng có thể sửa các đáp án trong mục **Cách dịch khác được chấp nhận** của từ vựng. JSON hỗ trợ mảng `definition_vi_aliases`.
 

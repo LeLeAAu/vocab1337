@@ -8,6 +8,7 @@ import flet as ft
 import lesson_pipeline as pipeline
 import main
 from test_runtime_improvements import walk, button
+from vietnamese_meanings import meaning_groups
 
 
 class ResumeTests(unittest.TestCase):
@@ -196,6 +197,15 @@ class ResumeTests(unittest.TestCase):
 
 
 class FlashcardResumeTests(unittest.TestCase):
+    def test_flashcard_prompt_generates_distinct_meanings_from_an_english_word(self):
+        response = '{"word":"pure","definition_vi_simple":"Trong sạch, Tinh khiết"}'
+        with patch.object(pipeline, '_call_ai', return_value=response) as call, patch.object(pipeline, '_log_ai_raw_response'):
+            card = pipeline._generate_one_flashcard({'word': 'pure'}, 'pure', 'Story', 'ollama', 'test', '', 1)
+        prompt = call.call_args.args[0]
+        self.assertIn("Generate the Vietnamese meanings from the English target word", prompt)
+        self.assertIn("A comma starts a distinct meaning and creates a separate required answer box", prompt)
+        self.assertEqual([group.label for group in meaning_groups(card)], ['Trong sạch', 'Tinh khiết'])
+
     def test_spelling_requires_one_ordered_entry_per_term(self):
         response = '{"corrections":[{"original":"recieve","corrected":"receive"},{"original":"colour","corrected":"colour"}]}'
         words = ['recieve', 'colour']
@@ -253,6 +263,14 @@ class ResumeViewTests(unittest.TestCase):
     def execute(self, button):
         button.on_click(None)
         self.thread.call_args.kwargs['target']()
+
+    def test_ai_tab_only_asks_for_english_vocabulary(self):
+        self.assertEqual(self.vocab.hint_text, 'Ví dụ: pure, light, abundant')
+        self.assertEqual(self.vocab.helper, 'AI tự tạo nghĩa tiếng Việt.')
+        self.vocab.value, self.count.value = 'pure,\nlight', '1'
+        self.execute(self.start)
+        self.assertEqual(self.cards.call_args.kwargs['vocab_list'], [{'word': 'pure'}, {'word': 'light'}])
+        self.assertTrue(self.save.visible)
 
     def test_retry_button_preserves_content_and_accepts_new_model(self):
         self.execute(self.start)

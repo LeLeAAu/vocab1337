@@ -1617,10 +1617,11 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     pl_settings = load_settings()
 
     pl_vocab_inp = ft.TextField(
-        label="Từ vựng",
+        label="Từ vựng tiếng Anh",
         border_color=TEXT_DARK, border_width=2, border_radius=0,
         multiline=True, max_lines=5,
-        hint_text="Ví dụ: airborne, abundant hoặc:\n[Pure]\nTrong sạch, Tinh khiết",
+        hint_text="Ví dụ: pure, light, abundant",
+        helper="AI tự tạo nghĩa tiếng Việt.",
     )
 
     # ── Story Taxonomy Selectors ─────────────────────────────────────────────
@@ -2212,14 +2213,7 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
         if connection is None:
             return
 
-        try:
-            vocab_list = parse_vocab_input(vocab_raw)
-            if any(not isinstance(item.get("word"), str) or not item["word"].strip() for item in vocab_list):
-                raise ValueError("Mỗi mục từ vựng cần có từ tiếng Anh.")
-        except ValueError as exc:
-            pl_error_txt.value = str(exc)
-            page.update()
-            return
+        vocab_list = [{"word": word.strip()} for word in vocab_raw.replace("\n", ",").split(",") if word.strip()]
         seed_story = (pl_story_inp.value or "").strip() or "Academic English reading lesson."
 
         # Trích xuất giá trị taxonomy (ưu tiên custom text nếu chọn custom)

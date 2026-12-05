@@ -117,5 +117,5 @@
 <VIETNAMESE_FLASHCARD_ANSWERS>
   - Nhắc nhập nghĩa tiếng Việt khi người học gõ lại đúng từ tiếng Anh trong bài điền nghĩa.
   - Cho phép đối chiếu và lưu cách dịch tương đương. Lưu đáp án bổ sung trong SQLite và hỗ trợ tạo bằng AI, chỉnh sửa, nhập và xuất JSON.
-  - Hỗ trợ khối [Từ] khi tạo bài. Dấu phẩy tạo một ô cho mỗi nghĩa, dấu / ghi các cách dịch tương đương trong cùng ô. Prompt AI dùng cùng quy ước.
+  - Hỗ trợ khối [Từ] ở tab Nhập tay. Tab Tạo bằng AI nhận danh sách từ tiếng Anh và tự sinh nghĩa. Trong nghĩa tóm tắt, dấu phẩy tạo một ô cho mỗi nghĩa, dấu / ghi các cách dịch tương đương trong cùng ô.
 </VIETNAMESE_FLASHCARD_ANSWERS>

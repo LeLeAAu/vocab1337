@@ -7,9 +7,6 @@ INPUT
 Target Word:
 {word}
 
-Canonical Vietnamese answers supplied by the learner:
-{supplied_meanings}
-
 Vocabulary Set for Lesson:
 {vocab_list}
 
@@ -39,7 +36,9 @@ LEXICAL & LEARNING REQUIREMENTS
    - Ultra-concise English core meaning (3-8 words).
 
 6. Vietnamese definitions:
-   - definition_vi_simple: One short, natural Vietnamese answer per common sense worth testing. Write a single string with distinct senses separated by commas, e.g. "Trong sạch, Tinh khiết" for "pure". The app creates a required answer box for each comma-separated entry. Use "/" between equivalent translations for the same sense, e.g. "Trong sạch / Liêm khiết, Tinh khiết". For one sense, write one entry. Preserve the learner's canonical answers and their grouping when supplied. Skip uncommon senses and filler such as "etc.".
+   - Generate the Vietnamese meanings from the English target word. The learner provides the English words.
+   - definition_vi_simple: Write a single string with one short, natural Vietnamese answer per common sense worth testing. A comma starts a distinct meaning and creates a separate required answer box. For example, "Trong sạch, Tinh khiết" for "pure" tests two meanings.
+   - Use "/" for alternative translations within the same answer box, e.g. "Trong sạch / Liêm khiết, Tinh khiết". For a single sense, write one entry. Keep commas used for explanations or examples in definition_vi. Skip uncommon senses and filler such as "etc.".
    - definition_vi: Explain the listed senses in natural Vietnamese. Add usage detail beyond definition_vi_simple.
    - definition_vi_aliases: For a single sense, include up to three other natural translations as an array. For multiple senses, put equivalent translations next to their sense in definition_vi_simple using "/" and return [] here. Skip English and duplicate answers.
 

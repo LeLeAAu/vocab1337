@@ -18,7 +18,7 @@ from .theme import (TEXT_DARK, TEXT_GRAY, TEXT_WHITE, BG_WHITE, CLR_GREEN, CLR_R
                     mk_border, pad, nb_card, close_dialog, nb_button as themed_button)
 from logger import get_logger
 from hotkeys import DEFAULT_HOTKEYS, RATINGS, dispatch_hotkey, hotkey_hint
-from vietnamese_meanings import accepted_meanings, meaning_aliases, normalize_meaning
+from vietnamese_meanings import match_meaning_groups, meaning_aliases, meaning_groups, normalize_meaning
 
 logger = get_logger("flashcard")
 
@@ -33,7 +33,7 @@ FLASHCARD_MODES = {
 
 
 def adaptive_flashcard_mode(score, vocab):
-    has_meaning = bool(accepted_meanings(vocab))
+    has_meaning = bool(meaning_groups(vocab))
     if score >= 5 and has_meaning:
         return "meaning_audio"
     if score >= 3:
@@ -218,7 +218,9 @@ def build_flashcard_view(
     hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
     practice_meaning = study_mode in ("meaning_text", "meaning_audio")
     typing_card = practice_meaning or study_mode == "spelling" or score >= 3
-    meanings_to_match = accepted_meanings(vocab) if practice_meaning else set()
+    groups = meaning_groups(vocab) if practice_meaning else []
+    multiple_meanings = len(groups) > 1
+    front_height = None if multiple_meanings else 450
     english_answer = normalize_meaning(word)
     ex_en = str(vocab.get("example_en") or "")
     ex_vi = str(vocab.get("example_vi") or "")
@@ -255,7 +257,7 @@ def build_flashcard_view(
         border=mk_border(3, TEXT_DARK),
         shadow=SHADOW_MD,
         padding=24,
-        height=450,
+        height=front_height,
     )
 
     action_bar = ft.Container(visible=False)
@@ -327,24 +329,34 @@ def build_flashcard_view(
 
     # ── MẶT TRƯỚC: NHẬP TỪ HOẶC NHẬP NGHĨA ──────────────────────────────────
     def make_front_active():
-        input_field = ft.TextField(
-            label="Nghĩa tiếng Việt" if practice_meaning else "Từ tiếng Anh",
+        label = "Nghĩa tiếng Việt" if practice_meaning else "Từ tiếng Anh"
+        inputs = [ft.TextField(
+            label=f"Nghĩa {index}" if multiple_meanings else label,
             border_color=TEXT_DARK,
             border_width=3,
             border_radius=0,
-            width=320,
+            width=220 if multiple_meanings else 320,
             text_align=ft.TextAlign.CENTER,
             text_style=ft.TextStyle(size=20, weight=ft.FontWeight.W_900, color=TEXT_DARK),
             hint_style=ft.TextStyle(size=16, color="#9ca3af"),
-        )
+        ) for index in range(1, max(len(groups), 1) + 1)]
+        input_field = inputs[0]
         state["answer_input"] = input_field
 
-        def mark_focus(focused):
-            if state["answer_input"] is input_field:
-                state["input_focused"] = focused
+        async def focus_answer():
+            await next((field for field in inputs if not (field.value or "").strip()), input_field).focus()
 
-        input_field.on_focus = lambda e: mark_focus(True)
-        input_field.on_blur = lambda e: mark_focus(False)
+        def mark_focus(field, focused):
+            if state["answer_input"] is input_field:
+                if focused:
+                    state["input_focused"] = field
+                elif state["input_focused"] is field:
+                    state["input_focused"] = False
+
+        for field in inputs:
+            field.on_focus = lambda e, target=field: mark_focus(target, True)
+            field.on_blur = lambda e, target=field: mark_focus(target, False)
+        state["focus_answer"] = focus_answer
         feedback_txt = ft.Text("", color="#991b1b", weight=ft.FontWeight.W_800, size=13,
                                text_align=ft.TextAlign.CENTER)
 
@@ -365,15 +377,31 @@ def build_flashcard_view(
             on_click=reveal_answer
         )
 
+        def submitted_values():
+            return [(field.value or "").strip() for field in inputs]
+
+        def comparison_candidate(values, normalized):
+            if not groups or (multiple_meanings and (not all(normalized) or len(set(normalized)) != len(normalized))):
+                return ""
+            known = {answer for group in groups for answer in group.answers}
+            return next((value for value, answer in zip(values, normalized)
+                         if answer and answer != english_answer and answer not in known), "")
+
         def compare_meaning(e):
             if state["flipped"] or state["comparison_open"] or state["answer_input"] is not input_field:
                 return
-            answer = (input_field.value or "").strip()
-            normalized = normalize_meaning(answer)
-            if not normalized or normalized == english_answer or normalized in meanings_to_match:
+            values = submitted_values()
+            normalized = [normalize_meaning(value) for value in values]
+            matches = match_meaning_groups(normalized, groups)
+            remaining = [index for index in range(len(groups)) if index not in matches]
+            answer = comparison_candidate(values, normalized)
+            if not answer or not remaining:
                 return
             page = card_container.page
             error = ft.Text("", color="#991b1b")
+            choices = ft.RadioGroup(value=str(remaining[0]), content=ft.Column([
+                ft.Radio(value=str(index), label=groups[index].label) for index in remaining
+            ], tight=True)) if multiple_meanings else None
 
             def dismiss(e=None):
                 state["comparison_open"] = False
@@ -386,16 +414,20 @@ def build_flashcard_view(
                 if not state["comparison_open"] or state["answer_input"] is not input_field:
                     return
                 try:
-                    on_save_meaning(answer)
+                    group = groups[int(choices.value)] if choices else groups[0]
+                    if multiple_meanings:
+                        on_save_meaning(answer, group.label)
+                    else:
+                        on_save_meaning(answer)
                 except Exception:
                     logger.exception("Không thể lưu cách dịch của %s.", word)
                     error.value = "Chưa lưu được cách dịch. Hãy thử lại."
                     error.update()
                     return
-                meanings_to_match.add(normalized)
+                group.answers.add(normalize_meaning(answer))
                 dismiss()
                 close_dialog(dialog)
-                accept_answer("✓ Đã lưu cách dịch này.")
+                on_submit(saved=True)
 
             reference = [def_vi_short]
             if def_vi_detail and def_vi_detail != def_vi_short:
@@ -406,7 +438,7 @@ def build_flashcard_view(
                     ft.Text("Bạn nhập", weight=ft.FontWeight.W_700),
                     ft.Text(answer),
                     ft.Text("Nghĩa đã lưu", weight=ft.FontWeight.W_700),
-                    *[ft.Text(text) for text in reference if text],
+                    *([choices] if choices else [ft.Text(text) for text in reference if text]),
                     ft.Text("Nếu hai cách dịch tương đương, hãy lưu để chấp nhận ở lần ôn sau."),
                     error,
                 ], tight=True, width=400),
@@ -422,33 +454,47 @@ def build_flashcard_view(
         compare_btn = nb_button("Đối chiếu cách dịch", on_click=compare_meaning, bgcolor=CLR_YELLOW)
         compare_btn.visible = False
 
-        def on_submit(e=None):
+        def on_submit(e=None, *, saved=False):
             if state["flipped"] or state["comparison_open"] or state["answer_input"] is not input_field:
                 return
-            value = (input_field.value or "").strip()
+            values = submitted_values()
+            value = values[0]
             compare_btn.visible = False
             if practice_meaning:
-                normalized = normalize_meaning(value)
-                correct = normalized in meanings_to_match
+                normalized = [normalize_meaning(value) for value in values]
+                matches = match_meaning_groups(normalized, groups)
+                correct = bool(groups) and len(matches) == len(groups)
             else:
                 correct = " ".join(value.casefold().split()) == " ".join(word.casefold().split())
             if correct:
-                accept_answer("✓ Chính xác!")
+                accept_answer("✓ Đã lưu cách dịch này." if saved else "✓ Chính xác!")
                 return
-            if not value:
+            if not any(values):
                 feedback_txt.value = "Hãy nhập câu trả lời."
             elif practice_meaning:
-                input_field.bgcolor = CLR_YELLOW
-                if normalized == english_answer:
+                matched_fields = set(matches.values())
+                for index, field in enumerate(inputs):
+                    field.bgcolor = CLR_GREEN if index in matched_fields else CLR_YELLOW
+                if multiple_meanings and not all(normalized):
+                    feedback_txt.value = f"Hãy điền đủ {len(groups)} nghĩa."
+                elif multiple_meanings and len(set(normalized)) != len(normalized):
+                    feedback_txt.value = "Hãy nhập một nghĩa khác nhau ở mỗi ô."
+                elif english_answer in normalized and any(
+                    answer == english_answer and index not in matched_fields for index, answer in enumerate(normalized)
+                ):
                     feedback_txt.value = "Bạn đã gõ đúng từ tiếng Anh. Hãy nhập nghĩa tiếng Việt của từ này."
                 else:
-                    compare_btn.visible = bool(normalized and on_save_meaning)
-                    feedback_txt.value = "Chưa có cách dịch này trong đáp án đã lưu. Bạn có thể thử lại."
+                    compare_btn.visible = bool(on_save_meaning and comparison_candidate(values, normalized))
+                    if multiple_meanings:
+                        feedback_txt.value = f"Đã khớp {len(matches)}/{len(groups)} nghĩa. Hãy kiểm tra các ô còn lại."
+                    else:
+                        feedback_txt.value = "Chưa có cách dịch này trong đáp án đã lưu. Bạn có thể thử lại."
             else:
                 input_field.bgcolor = CLR_RED
                 feedback_txt.value = "Từ tiếng Anh chưa khớp. Bạn có thể thử lại hoặc xem đáp án."
             try:
-                input_field.update()
+                for field in inputs:
+                    field.update()
                 feedback_txt.update()
                 if practice_meaning:
                     compare_btn.update()
@@ -456,7 +502,8 @@ def build_flashcard_view(
                 pass
 
         if flip_ref is None and "Enter" in hotkeys.get("submit", ()):
-            input_field.on_submit = on_submit
+            for field in inputs:
+                field.on_submit = on_submit
         state["submit_answer"] = on_submit
         state["reveal_answer"] = reveal_answer
 
@@ -466,6 +513,8 @@ def build_flashcard_view(
             if study_mode == "meaning_text":
                 prompt.append(ft.Text(word, size=40, weight=ft.FontWeight.W_900, color=TEXT_DARK))
             prompt.append(nb_button("Nghe phát âm", on_click=lambda e: _speak(word)))
+            if multiple_meanings:
+                prompt.append(ft.Text(f"Nhập {len(groups)} nghĩa, mỗi ô một nghĩa. Thứ tự tùy bạn.", size=13, color=TEXT_GRAY))
         else:
             prompt = [ft.Row([
                 nb_button("Nghe phát âm (UK)", icon="🔊", on_click=lambda e: _speak(word), width=180),
@@ -477,15 +526,15 @@ def build_flashcard_view(
 
         return ft.Column(
             [
-                ft.Container(expand=True),
+                *([] if multiple_meanings else [ft.Container(expand=True)]),
                 *prompt,
-                input_field,
+                ft.Row(inputs, alignment=ft.MainAxisAlignment.CENTER, wrap=True) if multiple_meanings else input_field,
                 feedback_txt,
                 ft.Row([
                     nb_button("Nộp bài", on_click=on_submit, bgcolor=TEXT_DARK, color=TEXT_WHITE),
                     *([compare_btn] if practice_meaning else []), reveal_btn,
                 ], alignment=ft.MainAxisAlignment.CENTER, wrap=True),
-                ft.Container(expand=True),
+                *([] if multiple_meanings else [ft.Container(expand=True)]),
                 ft.Row([
                     ft.Text(progress_label, size=10, weight=ft.FontWeight.W_700, color=TEXT_GRAY)
                 ], alignment=ft.MainAxisAlignment.START)
@@ -700,7 +749,7 @@ def build_flashcard_view(
     def flip_action():
         state["flipped"] = not state["flipped"]
         state["input_focused"] = False
-        card_container.height = None if state["flipped"] else 450
+        card_container.height = None if state["flipped"] else front_height
         if state["flipped"]:
             card_container.content = make_back()
             action_bar.visible = True
@@ -766,7 +815,7 @@ def build_flashcard_view(
             if on_rate:
                 actions.update({rating: lambda r=rating: rate(r) for rating in RATINGS})
         elif typing_card:
-            actions.update(focus_answer=state["answer_input"].focus, submit=state["submit_answer"],
+            actions.update(focus_answer=state["focus_answer"], submit=state["submit_answer"],
                            show_answer=state["reveal_answer"])
         else:
             actions["flip"] = flip_action

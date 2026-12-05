@@ -7,6 +7,9 @@ INPUT
 Target Word:
 {word}
 
+Canonical Vietnamese answers supplied by the learner:
+{supplied_meanings}
+
 Vocabulary Set for Lesson:
 {vocab_list}
 
@@ -36,9 +39,9 @@ LEXICAL & LEARNING REQUIREMENTS
    - Ultra-concise English core meaning (3-8 words).
 
 6. Vietnamese definitions:
-   - definition_vi_simple: Short, natural Vietnamese equivalent for quick recall, preferably a word or short phrase.
-   - definition_vi: Fuller Vietnamese explanation of the same sense in one natural sentence. Add detail beyond definition_vi_simple.
-   - definition_vi_aliases: Array of up to three other natural Vietnamese translations that express the same sense and can stand alone as correct flashcard answers. Use [] if there are no good alternatives. Avoid repeating definition_vi_simple or including English.
+   - definition_vi_simple: One short, natural Vietnamese answer per common sense worth testing. Write a single string with distinct senses separated by commas, e.g. "Trong sạch, Tinh khiết" for "pure". The app creates a required answer box for each comma-separated entry. Use "/" between equivalent translations for the same sense, e.g. "Trong sạch / Liêm khiết, Tinh khiết". For one sense, write one entry. Preserve the learner's canonical answers and their grouping when supplied. Skip uncommon senses and filler such as "etc.".
+   - definition_vi: Explain the listed senses in natural Vietnamese. Add usage detail beyond definition_vi_simple.
+   - definition_vi_aliases: For a single sense, include up to three other natural translations as an array. For multiple senses, put equivalent translations next to their sense in definition_vi_simple using "/" and return [] here. Skip English and duplicate answers.
 
 7. nuance_en (INTRINSIC LEXICAL NUANCE OF THE WORD ITSELF):
    - Explain the INTRINSIC lexical nuance, connotation (positive, negative, neutral, pejorative), formality level, and semantic flavor of the word "{word}" ITSELF in general English.
@@ -88,9 +91,9 @@ Every field is strictly mandatory. DO NOT truncate or omit any field. DO NOT out
   "ipa_uk": "<British English IPA strictly for the specific word '{word}' in slashes /.../, or \"\" if unsure>",
   "definition_simple_en": "<clear English definition explaining core concept, 10-25 words>",
   "definition_minimal_en": "<ultra-concise English definition, 3-8 words>",
-  "definition_vi_simple": "<short Vietnamese equivalent for quick recall>",
-  "definition_vi": "<one-sentence detailed Vietnamese explanation of the same sense>",
-  "definition_vi_aliases": ["<other acceptable Vietnamese translation>"],
+  "definition_vi_simple": "<one short answer per sense, separated by commas>",
+  "definition_vi": "<detailed Vietnamese explanation of the listed senses>",
+  "definition_vi_aliases": ["<other acceptable Vietnamese translation for a single-sense card>"],
   "nuance_en": "<intrinsic lexical nuance, connotation, formality level of {word} itself in general English>",
   "nuance_vi": "<natural Vietnamese explanation of intrinsic lexical nuance>",
   "example_en": "<compelling English sentence explicitly containing {word} anchored in the story>",

@@ -8,6 +8,7 @@ Hỗ trợ 2 luồng nhập liệu:
 """
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -22,6 +23,36 @@ from database import get_connection, init_db
 # ── Các trường bắt buộc ───────────────────────────────────────────────────────
 REQUIRED_LESSON_FIELDS = {"title"}
 REQUIRED_VOCAB_FIELDS  = {"word"}
+
+
+def parse_vocab_input(raw: str) -> list[dict]:
+    """Read plain vocabulary, JSON, or [Word] blocks followed by comma-separated meanings."""
+    raw = raw.strip()
+    sections = re.split(r'(?m)^[ \t]*\[([^\[\]{}"\r\n]+)\][ \t]*\r?$', raw)
+    if len(sections) > 1:
+        entries = parse_vocab_input(sections[0])
+        for word, meanings in zip(sections[1::2], sections[2::2]):
+            entry = {"word": word.strip()}
+            if meanings.strip():
+                entry["definition_vi_simple"] = ", ".join(line.strip() for line in meanings.splitlines() if line.strip())
+            entries.append(entry)
+        return entries
+    if raw.startswith("[") and raw.endswith("]"):
+        data = json.loads(raw)
+        if not isinstance(data, list) or any(not isinstance(entry, dict) for entry in data):
+            raise ValueError("Từ vựng JSON phải là một danh sách các object.")
+        return data
+    entries = []
+    for item in (part.strip() for part in re.split(r"[,;\n]", raw)):
+        if not item:
+            continue
+        separator = ":" if ":" in item else " - "
+        word, _, meaning = item.partition(separator)
+        entry = {"word": word.strip()}
+        if meaning.strip():
+            entry["definition_vi_simple"] = meaning.strip()
+        entries.append(entry)
+    return entries
 
 # ── Validation ────────────────────────────────────────────────────────────────
 def _validate_lesson(data: dict) -> list[str]:

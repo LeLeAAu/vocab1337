@@ -971,6 +971,11 @@ def _normalize_flashcard(vocab_item: dict, data: dict) -> dict:
     ]:
         if field in data and data[field]:
             updated[field] = data[field]
+    supplied_meanings = vocab_item.get("definition_vi_simple")
+    if isinstance(supplied_meanings, str) and supplied_meanings.strip():
+        updated["definition_vi_simple"] = supplied_meanings.strip()
+    elif isinstance(updated.get("definition_vi_simple"), list):
+        updated["definition_vi_simple"] = ", ".join(meaning_aliases(updated["definition_vi_simple"]))
     aliases = meaning_aliases(vocab_item.get("definition_vi_aliases"), data.get("definition_vi_aliases"))
     if aliases:
         updated["definition_vi_aliases"] = aliases
@@ -1173,6 +1178,7 @@ def _generate_one_flashcard(
         vocab_list=vocab_list_str,
         summary_story=summary_story,
         user_notes=notes_block,
+        supplied_meanings=vocab_item.get("definition_vi_simple") or "(none)",
     )
 
     data = None

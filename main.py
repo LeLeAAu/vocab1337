@@ -36,7 +36,7 @@ from flashcard_reviews import (
     prepare_lesson_reviews, quick_review_gap, quick_review_ready, quick_score,
     record_practice, record_review, record_skip, review_time,
 )
-from ingestion import load_lesson_from_dict
+from ingestion import load_lesson_from_dict, parse_vocab_input
 from components.flashcard import FLASHCARD_MODES, adaptive_flashcard_mode, build_flashcard_view
 from components.reading import build_reading_view
 from components.audio_player import PageAudioPlayer
@@ -1143,10 +1143,10 @@ def build_create_screen(page: ft.Page, on_success, on_lock_nav=None) -> ft.Contr
     
     # Khu vực thêm từ vựng đơn giản (JSON array hoặc gõ tay dạng văn bản)
     vocab_raw_inp = ft.TextField(
-        label="Danh sách từ vựng (Nhập từ cách nhau bằng dấu phẩy hoặc dán JSON Array)", 
+        label="Danh sách từ vựng",
         border_color=TEXT_DARK, border_width=2, border_radius=0,
         multiline=True, min_lines=4,
-        hint_text='Cách 1 (Gõ tự do): bearing, buoyancy, calibrate, circumstance\nCách 2 (Kèm nghĩa): bearing: ổ trục, calibrate: hiệu chuẩn\nCách 3 (Dán JSON Array): [{"word": "equilibrium", "pos": "noun", "definition_vi_simple": "Trạng thái cân bằng"}]'
+        hint_text="Nhập từ cách nhau bằng dấu phẩy, dán JSON Array hoặc nhập theo mẫu:\n[Pure]\nTrong sạch, Tinh khiết",
     )
 
     # Tab 2: Nạp qua file JSON
@@ -1169,24 +1169,7 @@ def build_create_screen(page: ft.Page, on_success, on_lock_nav=None) -> ft.Contr
             return
         
         try:
-            vocab_list = []
-            raw_v = (vocab_raw_inp.value or "").strip()
-            if raw_v:
-                # Kiểm tra nếu là JSON Array
-                if raw_v.startswith("[") and raw_v.endswith("]"):
-                    vocab_list = json.loads(raw_v)
-                    if not isinstance(vocab_list, list):
-                        raise ValueError("Từ vựng JSON phải là một danh sách các object (JSON Array).")
-                else:
-                    # Hỗ trợ nhập danh sách từ phân tách bằng dấu phẩy, chấm phẩy hoặc xuống dòng
-                    items = [w.strip() for w in raw_v.replace(";", ",").replace("\n", ",").split(",") if w.strip()]
-                    for it in items:
-                        if ":" in it or " - " in it:
-                            sep = ":" if ":" in it else " - "
-                            w, d = it.split(sep, 1)
-                            vocab_list.append({"word": w.strip(), "definition_vi_simple": d.strip()})
-                        else:
-                            vocab_list.append({"word": it})
+            vocab_list = parse_vocab_input(vocab_raw_inp.value or "")
             
             lesson_dict = {
                 "title": title_val,
@@ -1634,9 +1617,10 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
     pl_settings = load_settings()
 
     pl_vocab_inp = ft.TextField(
-        label="Từ vựng (cách nhau bằng dấu phẩy)",
+        label="Từ vựng",
         border_color=TEXT_DARK, border_width=2, border_radius=0,
-        hint_text="Ví dụ: airborne, degradation, abundant, neutrality, harmony, emissions",
+        multiline=True, max_lines=5,
+        hint_text="Ví dụ: airborne, abundant hoặc:\n[Pure]\nTrong sạch, Tinh khiết",
     )
 
     # ── Story Taxonomy Selectors ─────────────────────────────────────────────
@@ -2228,7 +2212,14 @@ def build_pipeline_tab_content(page: ft.Page, on_success, on_lock_nav=None, is_g
         if connection is None:
             return
 
-        vocab_list = [{"word": w.strip()} for w in vocab_raw.split(",") if w.strip()]
+        try:
+            vocab_list = parse_vocab_input(vocab_raw)
+            if any(not isinstance(item.get("word"), str) or not item["word"].strip() for item in vocab_list):
+                raise ValueError("Mỗi mục từ vựng cần có từ tiếng Anh.")
+        except ValueError as exc:
+            pl_error_txt.value = str(exc)
+            page.update()
+            return
         seed_story = (pl_story_inp.value or "").strip() or "Academic English reading lesson."
 
         # Trích xuất giá trị taxonomy (ưu tiên custom text nếu chọn custom)
@@ -3141,7 +3132,9 @@ def bind_flashcard_keyboard(page: ft.Page, card_actions: dict):
     page.on_keyboard_event = on_keyboard
 
 
-def save_flashcard_meaning(vocab: dict, meaning: str) -> None:
+def save_flashcard_meaning(vocab: dict, meaning: str, group: str | None = None) -> None:
+    if group:
+        meaning = f"{group} → {meaning}"
     vocab["definition_vi_aliases"] = add_vocab_meaning_alias(vocab["id"], meaning)
 
 
@@ -3336,7 +3329,7 @@ def build_flashcard_session(page: ft.Page, lesson_id: int, on_exit, shuffle: boo
                 on_speak=flashcard_speaker(page, vocab, queue), on_next=finish_card,
                 flip_ref=flip_ref, study_mode=study_mode, hotkeys=hotkeys,
                 progress_label=label,
-                on_save_meaning=lambda meaning: save_flashcard_meaning(vocab[vid], meaning),
+                on_save_meaning=lambda meaning, group=None: save_flashcard_meaning(vocab[vid], meaning, group),
                 next_label="Tiếp theo" if practice else "Bỏ qua",
             )
         if not first_load:
@@ -3439,7 +3432,7 @@ def build_random_flashcard_session(page: ft.Page, count: int, on_exit) -> ft.Con
             flip_ref=flip_ref,
             study_mode=study_mode,
             hotkeys=hotkeys,
-            on_save_meaning=lambda meaning: save_flashcard_meaning(vocab_list[curr_idx], meaning),
+            on_save_meaning=lambda meaning, group=None: save_flashcard_meaning(vocab_list[curr_idx], meaning, group),
         )
         if not first_load:
             mode_label.update()

@@ -20,6 +20,7 @@ import database
 import ingestion
 import main
 from lesson_pipeline import _fill, _normalize_flashcard, _normalize_question
+from vietnamese_meanings import match_meaning_groups, meaning_groups
 
 
 class LessonImportTests(unittest.TestCase):
@@ -30,6 +31,31 @@ class LessonImportTests(unittest.TestCase):
         db_patch.start()
         self.addCleanup(db_patch.stop)
         database.init_db()
+
+    def test_bracketed_words_keep_the_commas_in_their_meanings(self):
+        words = ingestion.parse_vocab_input("run, jump\r\n[Pure]\r\nTrong sạch, Tinh khiết\r\n[Light]\r\nNhẹ, Ánh sáng")
+        self.assertEqual(words, [
+            {"word": "run"}, {"word": "jump"},
+            {"word": "Pure", "definition_vi_simple": "Trong sạch, Tinh khiết"},
+            {"word": "Light", "definition_vi_simple": "Nhẹ, Ánh sáng"},
+        ])
+        result = ingestion.load_lesson_from_dict({"title": "Test", "vocab": words})
+        self.assertTrue(result["success"], result)
+        vocab = database.export_lesson_to_dict(result["lesson_id"])["vocab"][2]
+        self.assertEqual(vocab["definition_vi_simple"], "Trong sạch, Tinh khiết")
+
+    def test_ai_keeps_supplied_meanings_and_repairs_a_generated_array(self):
+        ai = {"flashcard": {"definition_vi_simple": ["Trong sạch", "Tinh khiết"]}}
+        self.assertEqual(_normalize_flashcard({"word": "pure"}, ai)["definition_vi_simple"], "Trong sạch, Tinh khiết")
+        supplied = {"word": "pure", "definition_vi_simple": "Tinh khiết, Trong sạch / Liêm khiết"}
+        self.assertEqual(_normalize_flashcard(supplied, ai)["definition_vi_simple"], supplied["definition_vi_simple"])
+
+    def test_scoped_alternative_survives_storage_and_matches_only_its_group(self):
+        vid = database.upsert_vocab({"word": "pure", "definition_vi_simple": "Trong sạch, Tinh khiết"})
+        main.save_flashcard_meaning(database.get_vocab_by_id(vid), "thuần khiết", "Tinh khiết")
+        groups = meaning_groups(database.get_vocab_by_id(vid))
+        self.assertEqual(match_meaning_groups(["thuần khiết", "trong sạch"], groups), {0: 1, 1: 0})
+        self.assertEqual(len(match_meaning_groups(["thuần khiết", "tinh khiết"], groups)), 1)
 
     def test_invalid_json_structures_do_not_write_or_raise(self):
         for payload in (
@@ -253,6 +279,35 @@ class FlashcardDefinitionTests(unittest.TestCase):
                 scored.assert_not_called()
                 asyncio.run(flip["on_key"](SimpleNamespace(key="Numpad 3")))
                 scored.assert_called_once_with("RECALL")
+
+    def test_multiple_meanings_have_distinct_boxes_and_accept_reverse_order(self):
+        vocab = {
+            "word": "pure",
+            "definition_vi_simple": "Trong sạch / Liêm khiết (phẩm chất, đạo đức), Tinh khiết",
+        }
+        for mode in ("meaning_text", "meaning_audio"):
+            with self.subTest(mode=mode):
+                flip = {}
+                view = build_flashcard_view(vocab, study_mode=mode, flip_ref=flip)
+                row = next(c for c in view.controls[0].content.controls if isinstance(c, ft.Row)
+                           and c.controls and all(isinstance(child, ft.TextField) for child in c.controls))
+                first, second = row.controls
+                self.assertEqual([first.label, second.label], ["Nghĩa 1", "Nghĩa 2"])
+                self.assertNotIn("Tinh khiết", "\n".join(t.value or "" for t in self.visible_text(view)))
+                first.value = "Tinh khiết"
+                asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+                self.assertFalse(flip["is_flipped"]())
+                first.value = second.value = "Tinh khiết"
+                asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+                self.assertFalse(flip["is_flipped"]())
+                second.value = "liêm khiết"
+                asyncio.run(flip["on_key"](SimpleNamespace(key="Enter")))
+                self.assertTrue(flip["is_flipped"]())
+
+    def test_overlapping_alternatives_still_require_one_answer_per_sense(self):
+        groups = meaning_groups({"definition_vi_simple": "A / C, B / C"})
+        self.assertEqual(match_meaning_groups(["c", "a"], groups), {0: 1, 1: 0})
+        self.assertEqual(len(match_meaning_groups(["c", "c"], groups)), 1)
 
 
 class PronunciationTests(unittest.TestCase):
